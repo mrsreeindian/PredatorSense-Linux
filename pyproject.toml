@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "predatorsense-linux"
+version = "0.1.0"
+description = "Linux port of Acer PredatorSense 5.x (Power, Fan Control, Sensors, 4-Zone RGB)"
+requires-python = ">=3.10"
+
+[project.scripts]
+predatorsense = "predatorsense.cli:main"
+predatorsense-gui = "predatorsense.gui:launch_gui"
+
+[tool.setuptools.packages.find]
+include = ["predatorsense*"]

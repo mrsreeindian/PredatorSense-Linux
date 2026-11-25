@@ -1,0 +1,59 @@
+# Kernel module build artifacts
+*.ko
+*.ko.*
+*.o
+*.o.*
+*.a
+*.s
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+*.order
+*.symvers
+*.dwo
+*.lst
+Module.symvers
+modules.order
+.tmp_versions/
+.cache.mk
+*.ur-safe
+
+# Python & packaging artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+.eggs/
+dist/
+build/
+wheels/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.whl
+
+# Flatpak build & repo artifacts
+.flatpak-builder/
+repo/
+_build/
+*.flatpak
+*.flatpakref
+
+# Arch / makepkg artifacts
+pkg/
+src/
+*.pkg.tar.*
+
+# Editor & OS metadata
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

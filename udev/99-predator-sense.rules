@@ -1,0 +1,4 @@
+# Allow local users in wheel/plugdev/video (or desktop session) to control PredatorSense sysfs attributes
+ACTION=="add", SUBSYSTEM=="wmi", KERNEL=="7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56*", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/power_mode /sys$devpath/fan_mode /sys$devpath/cpu_fan_mode /sys$devpath/gpu_fan_mode /sys$devpath/cpu_fan_speed /sys$devpath/gpu_fan_speed /sys$devpath/turbo_led /sys$devpath/kbd_rgb_effect /sys$devpath/kbd_rgb_zones 2>/dev/null || true'"
+ACTION=="add", SUBSYSTEM=="hwmon", ATTRS{name}=="predator_sense", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/pwm1 /sys$devpath/pwm1_enable /sys$devpath/pwm2 /sys$devpath/pwm2_enable 2>/dev/null || true'"
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="predator::kbd_backlight", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/brightness 2>/dev/null || true'"
