@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.predatorsense.Daemon
+Exec=/usr/bin/predatorsensed
+User=root
+SystemdService=predatorsensed.service

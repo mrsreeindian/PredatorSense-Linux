@@ -1,4 +1,15 @@
-# Allow local users in wheel/plugdev/video (or desktop session) to control PredatorSense sysfs attributes
-ACTION=="add", SUBSYSTEM=="wmi", KERNEL=="7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56*", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/power_mode /sys$devpath/fan_mode /sys$devpath/cpu_fan_mode /sys$devpath/gpu_fan_mode /sys$devpath/cpu_fan_speed /sys$devpath/gpu_fan_speed /sys$devpath/turbo_led /sys$devpath/kbd_rgb_effect /sys$devpath/kbd_rgb_zones 2>/dev/null || true'"
-ACTION=="add", SUBSYSTEM=="hwmon", ATTRS{name}=="predator_sense", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/pwm1 /sys$devpath/pwm1_enable /sys$devpath/pwm2 /sys$devpath/pwm2_enable 2>/dev/null || true'"
-ACTION=="add", SUBSYSTEM=="leds", KERNEL=="predator::kbd_backlight", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/brightness 2>/dev/null || true'"
+# Allow local users / desktop sessions to access PredatorSense WMI, hwmon, LED, and USB HID RGB devices
+
+# WMI driver attributes (match both device add and driver bind/change so post-bind attributes get 0666)
+ACTION=="add|change|bind", SUBSYSTEM=="wmi", DRIVER=="predator_sense", TAG+="uaccess", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/power_mode /sys$devpath/fan_mode /sys$devpath/cpu_fan_mode /sys$devpath/gpu_fan_mode /sys$devpath/gpu1_fan_mode /sys$devpath/gpu2_fan_mode /sys$devpath/sys1_fan_mode /sys$devpath/sys2_fan_mode /sys$devpath/cpu_fan_speed /sys$devpath/gpu_fan_speed /sys$devpath/gpu1_fan_speed /sys$devpath/gpu2_fan_speed /sys$devpath/sys1_fan_speed /sys$devpath/sys2_fan_speed /sys$devpath/turbo_led /sys$devpath/kbd_rgb_effect /sys$devpath/kbd_rgb_zones /sys$devpath/lightbar_behavior /sys$devpath/lightbar_color /sys$devpath/lightbar_effect /sys$devpath/lcd_overdrive /sys$devpath/boot_sound_logo /sys$devpath/gpu_mode /sys$devpath/win_key_lock /sys$devpath/kbd_timeout_30s /sys$devpath/usb_charging /sys$devpath/battery_charge_limit 2>/dev/null || true'"
+
+# HWMON PWM fan controls (CPU, GPU1, SYS1, SYS2, GPU2)
+ACTION=="add|change|bind", SUBSYSTEM=="hwmon", ATTRS{name}=="predator_sense", TAG+="uaccess", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/pwm1 /sys$devpath/pwm1_enable /sys$devpath/pwm2 /sys$devpath/pwm2_enable /sys$devpath/pwm3 /sys$devpath/pwm3_enable /sys$devpath/pwm4 /sys$devpath/pwm4_enable /sys$devpath/pwm5 /sys$devpath/pwm5_enable 2>/dev/null || true'"
+
+# LED classdev keyboard backlight brightness
+ACTION=="add|change|bind", SUBSYSTEM=="leds", KERNEL=="predator::kbd_backlight", TAG+="uaccess", RUN+="/bin/sh -c 'chmod 0666 /sys$devpath/brightness 2>/dev/null || true'"
+
+# USB HID RGB keyboards & lighting controllers (Chicony 04F2, Sunrex 05AF, Darfon 0D62)
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="04f2", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05af", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0d62", MODE="0660", TAG+="uaccess"

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.predatorsense.PredatorSense</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <name>PredatorSense</name>
+  <developer id="org.predatorsense">
+    <name>PredatorSense Linux Contributors</name>
+  </developer>
+  <summary>Hardware, thermal, fan, and lighting control for Acer gaming laptops</summary>
+  <description>
+    <p>
+      PredatorSense provides native Linux hardware monitoring and control for supported
+      Acer Predator, Triton, and Nitro laptops using the predator_sense WMI kernel module,
+      the predatorsensed system service, and USB HID lighting interfaces.
+    </p>
+    <ul>
+      <li>Operating and thermal profile switching synced with Linux platform_profile</li>
+      <li>Per-fan monitoring and control for detected CPU, GPU, and system fans</li>
+      <li>4-zone EC RGB, EC lightbar, and USB HID per-key keyboard lighting controls</li>
+      <li>Hardware toggles for battery charge limits, LCD overdrive, GPU mode, and keyboard lockouts</li>
+      <li>Diagnostics view for kernel driver, sysfs, hwmon, and daemon status</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.predatorsense.PredatorSense.desktop</launchable>
+  <provides>
+    <binary>predatorsense-gui</binary>
+    <binary>predatorsense</binary>
+  </provides>
+  <categories>
+    <category>Settings</category>
+    <category>HardwareSettings</category>
+  </categories>
+  <url type="homepage">https://github.com/predatorsense-linux/predatorsense-linux</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-11-25">
+      <description>
+        <p>Initial v1.0.0 release with multi-model support across Predator, Triton, and Nitro systems, capability-driven hardware controls, D-Bus daemon integration, and RTD3-aware GPU telemetry.</p>
+      </description>
+    </release>
+  </releases>
+</component>

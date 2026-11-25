@@ -1,0 +1,54 @@
+app-id: org.predatorsense.PredatorSense
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: predatorsense-gui
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --socket=system-bus
+  - --talk-name=org.predatorsense.Daemon
+  - --filesystem=/sys/class/dmi/id:ro
+  - --filesystem=/sys/class/hwmon:ro
+  - --filesystem=/sys/class/leds:ro
+  - --filesystem=/sys/class/power_supply:ro
+  - --filesystem=/sys/class/drm:ro
+  - --filesystem=/sys/class/platform-profile:ro
+  - --filesystem=/sys/bus/wmi:ro
+  - --filesystem=/sys/bus/pci:ro
+  - --filesystem=/sys/firmware/acpi:ro
+  - --filesystem=/run/predatorsensed.sock:rw
+  - --env=QT_QPA_PLATFORM=wayland;xcb
+
+modules:
+  - name: python3-pyside6-deps
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+    build-commands:
+      - |
+        if [ -d flatpak/wheels ] && ls flatpak/wheels/*.whl >/dev/null 2>&1; then
+          python3 -m pip install --no-index --find-links=flatpak/wheels \
+            --prefix="${FLATPAK_DEST}" --no-build-isolation \
+            PySide6-Essentials PyGObject
+        else
+          python3 -m pip install --prefix="${FLATPAK_DEST}" \
+            "PySide6-Essentials>=6.7,<6.10" "PyGObject>=3.48"
+        fi
+    sources:
+      - type: dir
+        path: ..
+
+  - name: predatorsense-linux
+    buildsystem: simple
+    build-commands:
+      - python3 -m pip install --no-build-isolation --no-deps --prefix="${FLATPAK_DEST}" .
+      - install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.desktop "${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop"
+      - install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.metainfo.xml "${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml"
+      - install -Dm644 predatorsense/assets/org.predatorsense.PredatorSense.svg "${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg"
+    sources:
+      - type: dir
+        path: ..

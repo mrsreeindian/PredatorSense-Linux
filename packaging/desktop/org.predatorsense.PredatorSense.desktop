@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PredatorSense
+GenericName=Hardware & Thermal Control
+Comment=Control power profiles, fans, RGB lighting, and hardware settings on Acer Predator, Triton, and Nitro laptops
+Exec=predatorsense-gui
+Icon=org.predatorsense.PredatorSense
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=Acer;Predator;Nitro;Triton;Fan;RGB;Thermal;Performance;
+StartupWMClass=org.predatorsense.PredatorSense
+StartupNotify=true

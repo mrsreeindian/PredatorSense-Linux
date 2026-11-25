@@ -1,16 +1,37 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "predatorsense-linux"
-version = "0.1.0"
-description = "Linux port of Acer PredatorSense 5.x (Power, Fan Control, Sensors, 4-Zone RGB)"
+version = "1.0.0"
+description = "Linux kernel driver, system daemon, CLI, and PySide6 GUI for Acer Predator, Triton, and Nitro laptops"
+readme = "README.md"
 requires-python = ">=3.10"
+license = "GPL-2.0-or-later"
+keywords = ["acer", "predator", "nitro", "triton", "wmi", "hwmon", "rgb", "linux"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Hardware",
+]
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.5"]
+dbus = ["PyGObject>=3.42"]
 
 [project.scripts]
 predatorsense = "predatorsense.cli:main"
+predatorsense-cli = "predatorsense.cli:main"
 predatorsense-gui = "predatorsense.gui:launch_gui"
+predatorsensed = "predatorsense.daemon:main"
 
 [tool.setuptools.packages.find]
 include = ["predatorsense*"]
+
+[tool.setuptools.package-data]
+predatorsense = ["assets/*.svg"]
