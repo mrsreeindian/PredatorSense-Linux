@@ -1,0 +1,7 @@
+type = process
+command = /usr/bin/predatorsensed
+smooth-recovery = true
+depends-on = dbus
+before = power-profiles-daemon
+restart = true
+logfile = /var/log/predatorsensed.log

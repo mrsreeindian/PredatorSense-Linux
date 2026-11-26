@@ -145,6 +145,51 @@ def decode_operating_mode_mask(mask: int) -> List[str]:
     return modes
 
 
+def parse_smbios_type172(raw: bytes | str) -> Dict[str, object]:
+    """Decode Acer SMBIOS Type 172 capability table from raw bytes or hex string."""
+    if isinstance(raw, str):
+        cleaned = raw.replace(" ", "").replace("\n", "").strip()
+        if not cleaned:
+            return {}
+        try:
+            data = bytes.fromhex(cleaned)
+        except ValueError:
+            return {}
+    else:
+        data = bytes(raw)
+
+    if len(data) < 6 or data[0] != 172:
+        return {}
+
+    major = data[4]
+    minor = data[5]
+    if major > 2 or (major == 2 and minor >= 0x5B):
+        led_init_len = 16
+    elif major == 2 and minor >= 0x56:
+        led_init_len = 12
+    else:
+        led_init_len = 8
+
+    records: Dict[int, int] = {}
+    for idx in range(6, len(data) - 2, 3):
+        rec_id = data[idx]
+        rec_val = data[idx + 1]
+        records[rec_id] = rec_val
+
+    out: Dict[str, object] = {
+        "version": f"{major}.{minor}",
+        "led_init_len": led_init_len,
+        "records": records,
+    }
+    if 0x08 in records:
+        out["keyboard_led_type"] = records[0x08]
+    if 0x0A in records:
+        out["color_control"] = records[0x0A]
+    if 0x10 in records:
+        out["lightbar_type"] = records[0x10]
+    return out
+
+
 # Thermal scheme metadata (UI display labels & canonical Linux WMI names)
 THERMAL_SCHEMES: Dict[str, Dict[str, object]] = {
     "predator_legacy": {

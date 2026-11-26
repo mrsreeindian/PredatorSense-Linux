@@ -1,0 +1,49 @@
+#!/usr/bin/make -f
+
+export PYBUILD_NAME=predatorsense-linux
+
+%:
+	dh $@ --with python3,dkms --buildsystem=pybuild
+
+override_dh_dkms:
+	dh_dkms -V 1.2.0
+
+override_dh_auto_install:
+	dh_auto_install
+
+	# DKMS kernel module sources
+	install -dm755 debian/predatorsense-linux/usr/src/predator-sense-1.2.0/kernel
+	install -Dm644 dkms.conf \
+		debian/predatorsense-linux/usr/src/predator-sense-1.2.0/dkms.conf
+	install -Dm644 kernel/Makefile \
+		debian/predatorsense-linux/usr/src/predator-sense-1.2.0/kernel/Makefile
+	install -Dm644 kernel/predator_sense.c \
+		debian/predatorsense-linux/usr/src/predator-sense-1.2.0/kernel/predator_sense.c
+
+	# modprobe.d and modules-load.d
+	install -Dm644 kernel/predator-sense.modprobe.conf \
+		debian/predatorsense-linux/etc/modprobe.d/predator-sense.conf
+	install -Dm644 kernel/predator-sense.modules-load.conf \
+		debian/predatorsense-linux/etc/modules-load.d/predator-sense.conf
+
+	# Udev rules
+	install -Dm644 udev/99-predator-sense.rules \
+		debian/predatorsense-linux/lib/udev/rules.d/99-predator-sense.rules
+
+	# Systemd daemon, D-Bus system policy/service, and PolicyKit policy
+	install -Dm644 daemon/systemd/predatorsensed.service \
+		debian/predatorsense-linux/lib/systemd/system/predatorsensed.service
+	install -Dm644 daemon/dbus/org.predatorsense.Daemon.conf \
+		debian/predatorsense-linux/usr/share/dbus-1/system.d/org.predatorsense.Daemon.conf
+	install -Dm644 daemon/dbus/org.predatorsense.Daemon.service \
+		debian/predatorsense-linux/usr/share/dbus-1/system-services/org.predatorsense.Daemon.service
+	install -Dm644 daemon/polkit/org.predatorsense.policy \
+		debian/predatorsense-linux/usr/share/polkit-1/actions/org.predatorsense.policy
+
+	# Desktop integration
+	install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.desktop \
+		debian/predatorsense-linux/usr/share/applications/org.predatorsense.PredatorSense.desktop
+	install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.metainfo.xml \
+		debian/predatorsense-linux/usr/share/metainfo/org.predatorsense.PredatorSense.metainfo.xml
+	install -Dm644 predatorsense/assets/org.predatorsense.PredatorSense.svg \
+		debian/predatorsense-linux/usr/share/icons/hicolor/scalable/apps/org.predatorsense.PredatorSense.svg

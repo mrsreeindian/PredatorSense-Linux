@@ -3,8 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="predator-sense"
-PKG_VERSION="1.0.0"
+PKG_VERSION="1.2.0"
 APP_ID="org.predatorsense.PredatorSense"
+OS_RELEASE_PATH="${OS_RELEASE_PATH:-/etc/os-release}"
 
 HOST_ONLY=0
 DRY_RUN=0
@@ -13,12 +14,24 @@ SKIP_DKMS=0
 KVER="$(uname -r)"
 PREFIX="/usr"
 
+DISTRO_ID="unknown"
+DISTRO_FAMILY="unknown"
+DISTRO_PRETTY="Linux"
+INIT_SYSTEM="unknown"
+INIT_OVERRIDE=""
+
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
 Install PredatorSense Linux kernel driver, udev rules, predatorsensed service,
-Python package/CLI, and desktop integration.
+Python package/CLI/hotkey launcher, and desktop integration.
+
+Supported distributions:
+  Debian, Ubuntu, Arch Linux (CachyOS/Manjaro/EndeavourOS), openSUSE, Gentoo, Fedora
+
+Supported init systems:
+  systemd, openrc, runit, s6, dinit, sysvinit
 
 Options:
   --host-only   Install kernel driver, udev rules, modprobe/modules-load,
@@ -26,11 +39,12 @@ Options:
                 without desktop entry/icon (recommended companion for Flatpak)
   --dry-run     Print planned commands and verify source files without modifying
                 the system (does not require root)
-  --check       Inspect and print host readiness and hardware/driver status
-                without modifying anything (does not require root)
+  --check       Inspect and print host readiness, distro detection, paths, and
+                hardware/driver status without modifying anything (no root needed)
   --no-dkms     Build and install kernel module directly via make instead of DKMS
+  --init NAME   Override init system detection (systemd|openrc|runit|s6|dinit|sysvinit)
   --kver VER    Target kernel version (default: $(uname -r))
-  --prefix DIR  Prefix for desktop/D-Bus share files (default: /usr)
+  --prefix DIR  Prefix for desktop/D-Bus/polkit share files (default: /usr)
   -h, --help    Show this help message
 EOF
 }
@@ -52,6 +66,17 @@ while [[ $# -gt 0 ]]; do
         --no-dkms)
             SKIP_DKMS=1
             shift
+            ;;
+        --init)
+            INIT_OVERRIDE="${2:-}"
+            case "${INIT_OVERRIDE}" in
+                systemd|openrc|runit|s6|dinit|sysvinit) ;;
+                *)
+                    echo "Error: --init must be one of: systemd, openrc, runit, s6, dinit, sysvinit" >&2
+                    exit 2
+                    ;;
+            esac
+            shift 2
             ;;
         --kver)
             KVER="${2:-}"
@@ -99,13 +124,316 @@ run_cmd() {
     fi
 }
 
-check_host_readiness() {
-    log "PredatorSense Linux Host Readiness Check"
-    echo "Kernel release : $(uname -r)"
-    if [[ -d "/lib/modules/${KVER}/build" ]]; then
-        echo "Kernel headers : FOUND (/lib/modules/${KVER}/build)"
+detect_distro() {
+    local id="" id_like="" pretty=""
+    if [[ -r "${OS_RELEASE_PATH}" ]]; then
+        # Parse safely without executing arbitrary shell code
+        while IFS='=' read -r key val; do
+            val="${val%\"}"
+            val="${val#\"}"
+            val="${val%\'}"
+            val="${val#\'}"
+            case "${key}" in
+                ID) id="${val,,}" ;;
+                ID_LIKE) id_like="${val,,}" ;;
+                PRETTY_NAME) pretty="${val}" ;;
+            esac
+        done < "${OS_RELEASE_PATH}"
+    fi
+
+    DISTRO_ID="${id:-unknown}"
+    DISTRO_PRETTY="${pretty:-${DISTRO_ID}}"
+
+    case "${DISTRO_ID}" in
+        ubuntu|pop|linuxmint|elementary|zorin|neon)
+            DISTRO_FAMILY="ubuntu"
+            ;;
+        debian|raspbian|kali|parrot|mx)
+            DISTRO_FAMILY="debian"
+            ;;
+        arch|cachyos|manjaro|endeavouros|garuda|artix)
+            DISTRO_FAMILY="arch"
+            ;;
+        opensuse*|sles|suse)
+            DISTRO_FAMILY="opensuse"
+            ;;
+        gentoo)
+            DISTRO_FAMILY="gentoo"
+            ;;
+        fedora|nobara|bazzite|rhel|centos|rocky|almalinux)
+            DISTRO_FAMILY="fedora"
+            ;;
+        *)
+            if [[ " ${id_like} " == *" ubuntu "* ]]; then
+                DISTRO_FAMILY="ubuntu"
+            elif [[ " ${id_like} " == *" debian "* ]]; then
+                DISTRO_FAMILY="debian"
+            elif [[ " ${id_like} " == *" arch "* ]]; then
+                DISTRO_FAMILY="arch"
+            elif [[ " ${id_like} " == *" suse "* ]] || [[ " ${id_like} " == *" opensuse "* ]]; then
+                DISTRO_FAMILY="opensuse"
+            elif [[ " ${id_like} " == *" gentoo "* ]]; then
+                DISTRO_FAMILY="gentoo"
+            elif [[ " ${id_like} " == *" fedora "* ]] || [[ " ${id_like} " == *" rhel "* ]]; then
+                DISTRO_FAMILY="fedora"
+            else
+                DISTRO_FAMILY="unknown"
+            fi
+            ;;
+    esac
+}
+
+detect_init_system() {
+    if [[ -n "${INIT_OVERRIDE}" ]]; then
+        INIT_SYSTEM="${INIT_OVERRIDE}"
+        return 0
+    fi
+
+    local pid1_comm=""
+    pid1_comm="$(ps -p 1 -o comm= 2>/dev/null | tr -d '[:space:]' || true)"
+
+    if [[ -d /run/systemd/system ]] || [[ "${pid1_comm}" == "systemd" ]]; then
+        INIT_SYSTEM="systemd"
+    elif [[ -d /run/openrc ]] || [[ "${pid1_comm}" == "openrc-init" ]]; then
+        INIT_SYSTEM="openrc"
+    elif [[ -d /run/runit ]] || [[ "${pid1_comm}" == "runit" ]] || [[ "${pid1_comm}" == "runit-init" ]]; then
+        INIT_SYSTEM="runit"
+    elif [[ -d /run/s6 ]] || [[ "${pid1_comm}" == "s6-svscan" ]]; then
+        INIT_SYSTEM="s6"
+    elif [[ -d /run/dinit ]] || [[ -S /run/dinitctl ]] || [[ "${pid1_comm}" == "dinit" ]]; then
+        INIT_SYSTEM="dinit"
+    elif [[ "${pid1_comm}" == "init" ]] && [[ -d /etc/init.d ]]; then
+        if command -v rc-service >/dev/null 2>&1; then
+            INIT_SYSTEM="openrc"
+        else
+            INIT_SYSTEM="sysvinit"
+        fi
+    elif command -v systemctl >/dev/null 2>&1; then
+        INIT_SYSTEM="systemd"
+    elif command -v rc-service >/dev/null 2>&1; then
+        INIT_SYSTEM="openrc"
+    elif command -v sv >/dev/null 2>&1; then
+        INIT_SYSTEM="runit"
+    elif command -v s6-rc >/dev/null 2>&1 || command -v s6-svc >/dev/null 2>&1; then
+        INIT_SYSTEM="s6"
+    elif command -v dinitctl >/dev/null 2>&1; then
+        INIT_SYSTEM="dinit"
+    elif [[ -d /etc/init.d ]]; then
+        INIT_SYSTEM="sysvinit"
     else
-        echo "Kernel headers : MISSING (/lib/modules/${KVER}/build)"
+        INIT_SYSTEM="unknown"
+    fi
+}
+
+resolve_kernel_headers_dir() {
+    local candidate
+    for candidate in "/lib/modules/${KVER}/build" "/usr/lib/modules/${KVER}/build"; do
+        if [[ -d "${candidate}" ]]; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+resolve_modules_install_dir() {
+    if [[ -d "/lib/modules/${KVER}" ]] || [[ -d "/lib/modules" ]]; then
+        printf '/lib/modules/%s/updates\n' "${KVER}"
+    else
+        printf '/usr/lib/modules/%s/updates\n' "${KVER}"
+    fi
+}
+
+print_distro_install_cmd() {
+    local family="$1"
+    case "${family}" in
+        debian)
+            cat <<'EOF'
+  Debian:
+    sudo apt update && sudo apt install -y \
+      build-essential dkms linux-headers-$(uname -r) \
+      python3-gi python3-dbus python3-pip python3-build python3-installer \
+      python3-setuptools python3-wheel python3-pil python3-numpy \
+      polkitd dbus udev
+    # PySide6 (Debian 13+/Testing):
+    sudo apt install -y python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg
+    # (On Debian 12 Bookworm, install PySide6 via pip/venv if python3-pyside6.* is unavailable)
+EOF
+            ;;
+        ubuntu)
+            cat <<'EOF'
+  Ubuntu:
+    sudo apt update && sudo apt install -y \
+      build-essential dkms linux-headers-$(uname -r) \
+      python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg \
+      python3-gi python3-dbus python3-pip python3-build python3-installer \
+      python3-setuptools python3-wheel python3-pil python3-numpy \
+      polkitd dbus udev
+EOF
+            ;;
+        arch)
+            cat <<'EOF'
+  Arch Linux / CachyOS / Manjaro / EndeavourOS:
+    sudo pacman -S --needed \
+      base-devel dkms linux-headers \
+      pyside6 python-gobject python-dbus python-build python-installer \
+      python-setuptools python-wheel python-pillow python-numpy \
+      polkit dbus systemd
+    # Note: Replace 'linux-headers' with your active kernel headers if needed (e.g. linux-cachyos-headers, linux-lts-headers).
+EOF
+            ;;
+        opensuse)
+            cat <<'EOF'
+  openSUSE (Tumbleweed / Leap):
+    sudo zypper install -y -t pattern devel_basis
+    sudo zypper install -y \
+      dkms kernel-devel kernel-default-devel \
+      python3-pyside6 python3-gobject python3-dbus-python python3-build \
+      python3-installer python3-setuptools python3-wheel python3-Pillow python3-numpy \
+      polkit dbus-1 systemd udev
+EOF
+            ;;
+        gentoo)
+            cat <<'EOF'
+  Gentoo:
+    sudo emerge --ask \
+      sys-kernel/dkms dev-python/pyside6 dev-python/pygobject dev-python/dbus-python \
+      dev-python/build dev-python/installer dev-python/setuptools dev-python/wheel \
+      dev-python/pillow dev-python/numpy sys-auth/polkit sys-apps/dbus virtual/udev
+    # Ensure kernel sources/headers are configured at /usr/src/linux (e.g. sys-kernel/gentoo-sources or gentoo-kernel).
+EOF
+            ;;
+        fedora)
+            cat <<'EOF'
+  Fedora:
+    sudo dnf install -y \
+      @development-tools dkms kernel-devel kernel-headers \
+      python3-pyside6 python3-gobject python3-dbus python3-build \
+      python3-pip python3-setuptools python3-wheel python3-pillow python3-numpy \
+      polkit dbus systemd-udev
+EOF
+            ;;
+        *)
+            for f in debian ubuntu arch opensuse gentoo fedora; do
+                print_distro_install_cmd "${f}"
+            done
+            ;;
+    esac
+}
+
+install_init_service() {
+    local daemon_bin="$1"
+    case "${INIT_SYSTEM}" in
+        systemd)
+            run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/systemd/predatorsensed.service" /etc/systemd/system/predatorsensed.service
+            if [[ ${DRY_RUN} -eq 0 && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
+                sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" /etc/systemd/system/predatorsensed.service
+            fi
+            if command -v systemctl >/dev/null 2>&1; then
+                run_cmd systemctl daemon-reload
+                run_cmd systemctl reload dbus.service || run_cmd systemctl reload dbus-broker.service || true
+                run_cmd systemctl enable predatorsensed.service
+                run_cmd systemctl restart predatorsensed.service
+                if [[ ${DRY_RUN} -eq 1 ]] || systemctl is-active --quiet power-profiles-daemon.service; then
+                    log "Reloading power-profiles-daemon so it detects predator_sense platform_profile..."
+                    run_cmd systemctl try-restart power-profiles-daemon.service || true
+                fi
+            fi
+            ;;
+        openrc)
+            log "Installing OpenRC init script (/etc/init.d/predatorsensed)..."
+            run_cmd install -Dm755 "${SCRIPT_DIR}/daemon/openrc/predatorsensed" /etc/init.d/predatorsensed
+            if [[ ${DRY_RUN} -eq 0 && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
+                sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" /etc/init.d/predatorsensed
+            fi
+            if command -v rc-update >/dev/null 2>&1; then
+                run_cmd rc-update add predatorsensed default || true
+            fi
+            if command -v rc-service >/dev/null 2>&1; then
+                run_cmd rc-service dbus reload || true
+                run_cmd rc-service predatorsensed restart || true
+            fi
+            ;;
+        runit)
+            log "Installing runit service (/etc/sv/predatorsensed/run)..."
+            local runit_sv_dir="/etc/sv/predatorsensed"
+            local runit_active_dir="/var/service"
+            [[ -d /etc/runit/sv ]] && runit_sv_dir="/etc/runit/sv/predatorsensed"
+            [[ -d /run/runit/service ]] && runit_active_dir="/run/runit/service"
+            run_cmd install -Dm755 "${SCRIPT_DIR}/daemon/runit/predatorsensed/run" "${runit_sv_dir}/run"
+            if [[ ${DRY_RUN} -eq 0 && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
+                sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" "${runit_sv_dir}/run"
+            fi
+            if [[ -d "${runit_active_dir}" ]]; then
+                run_cmd ln -sfn "${runit_sv_dir}" "${runit_active_dir}/predatorsensed"
+                if command -v sv >/dev/null 2>&1; then
+                    run_cmd sv restart predatorsensed || run_cmd sv start predatorsensed || true
+                fi
+            fi
+            ;;
+        s6)
+            log "Installing s6 service (/etc/s6/sv/predatorsensed)..."
+            local s6_dir="/etc/s6/sv/predatorsensed"
+            [[ -d /etc/s6/adminsv ]] && s6_dir="/etc/s6/adminsv/predatorsensed"
+            run_cmd install -Dm755 "${SCRIPT_DIR}/daemon/s6/predatorsensed/run" "${s6_dir}/run"
+            run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/s6/predatorsensed/type" "${s6_dir}/type"
+            if [[ ${DRY_RUN} -eq 0 && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
+                sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" "${s6_dir}/run"
+            fi
+            if command -v s6-rc >/dev/null 2>&1; then
+                run_cmd s6-rc -u change predatorsensed || true
+            fi
+            ;;
+        dinit)
+            log "Installing dinit service (/etc/dinit.d/predatorsensed)..."
+            run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/dinit/predatorsensed" /etc/dinit.d/predatorsensed
+            if [[ ${DRY_RUN} -eq 0 && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
+                sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" /etc/dinit.d/predatorsensed
+            fi
+            if command -v dinitctl >/dev/null 2>&1; then
+                run_cmd dinitctl enable predatorsensed || true
+                run_cmd dinitctl restart predatorsensed || run_cmd dinitctl start predatorsensed || true
+            fi
+            ;;
+        sysvinit)
+            log "Installing sysvinit LSB script (/etc/init.d/predatorsensed)..."
+            run_cmd install -Dm755 "${SCRIPT_DIR}/daemon/sysvinit/predatorsensed" /etc/init.d/predatorsensed
+            if [[ ${DRY_RUN} -eq 0 && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
+                sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" /etc/init.d/predatorsensed
+            fi
+            if command -v update-rc.d >/dev/null 2>&1; then
+                run_cmd update-rc.d predatorsensed defaults || true
+            elif command -v chkconfig >/dev/null 2>&1; then
+                run_cmd chkconfig --add predatorsensed || true
+            fi
+            if command -v service >/dev/null 2>&1; then
+                run_cmd service predatorsensed restart || true
+            else
+                run_cmd /etc/init.d/predatorsensed restart || true
+            fi
+            ;;
+        *)
+            warn "Unknown init system '${INIT_SYSTEM}'; skipping service enablement. See daemon/ for service files."
+            ;;
+    esac
+}
+
+check_host_readiness() {
+    detect_distro
+    detect_init_system
+
+    local missing_deps=0
+    local kheaders_dir=""
+
+    log "PredatorSense Linux Host Readiness Check"
+    echo "Distro         : ${DISTRO_PRETTY} (id=${DISTRO_ID}, family=${DISTRO_FAMILY})"
+    echo "Init system    : ${INIT_SYSTEM}"
+    echo "Kernel release : $(uname -r)"
+    if kheaders_dir="$(resolve_kernel_headers_dir)"; then
+        echo "Kernel headers : FOUND (${kheaders_dir})"
+    else
+        echo "Kernel headers : MISSING (checked /lib/modules/${KVER}/build and /usr/lib/modules/${KVER}/build)"
+        missing_deps=1
     fi
 
     if [[ -r /sys/class/dmi/id/product_name ]]; then
@@ -119,23 +447,64 @@ check_host_readiness() {
     fi
 
     echo "Tools:"
-    for cmd in dkms make gcc clang python3 systemctl udevadm powerprofilesctl flatpak; do
+    for cmd in dkms make gcc clang python3 systemctl rc-service udevadm pkexec dbus-daemon powerprofilesctl flatpak pactl parec pw-record predatorsense-hotkey; do
         if command -v "${cmd}" >/dev/null 2>&1; then
             echo "  [OK] ${cmd} ($(command -v "${cmd}"))"
         else
             echo "  [--] ${cmd} (not found)"
+            case "${cmd}" in
+                make|python3|udevadm)
+                    missing_deps=1
+                    ;;
+                gcc)
+                    command -v clang >/dev/null 2>&1 || missing_deps=1
+                    ;;
+            esac
         fi
     done
 
     echo "Python runtime:"
+    local py_status=0
     python3 -c '
-import importlib.util, sys
+import importlib.util, sys, sysconfig
 print(f"  Python {sys.version.split()[0]}")
-for mod in ("PySide6", "gi", "dbus"):
+purelib = sysconfig.get_path("purelib")
+scripts = sysconfig.get_path("scripts")
+print(f"  purelib: {purelib}")
+print(f"  scripts: {scripts}")
+required = ("PySide6", "gi")
+optional = ("build", "pip", "installer", "setuptools", "wheel", "dbus", "PIL", "numpy")
+missing_req = False
+for mod in required + optional:
     ok = importlib.util.find_spec(mod) is not None
     status = "OK" if ok else "--"
-    print(f"  [{status}] {mod}")
-'
+    tag = "required" if mod in required else "optional"
+    print(f"  [{status}] {mod} ({tag})")
+    if mod in required and not ok:
+        missing_req = True
+has_builder = any(importlib.util.find_spec(m) is not None for m in ("build", "pip"))
+has_installer = any(importlib.util.find_spec(m) is not None for m in ("installer", "pip"))
+if not (has_builder and has_installer):
+    missing_req = True
+sys.exit(1 if missing_req else 0)
+' || py_status=$?
+    if [[ ${py_status} -ne 0 ]]; then
+        missing_deps=1
+    fi
+
+    echo "System integration paths:"
+    for p in \
+        "/etc/udev/rules.d" \
+        "${PREFIX}/share/dbus-1/system.d" \
+        "${PREFIX}/share/polkit-1/actions" \
+        "/etc/modprobe.d" \
+        "/etc/modules-load.d"; do
+        if [[ -d "${p}" ]]; then
+            echo "  [OK] ${p}"
+        else
+            echo "  [--] ${p} (will be created on install)"
+        fi
+    done
 
     echo "Kernel modules:"
     for mod in predator_sense facer acer_wmi; do
@@ -146,14 +515,30 @@ for mod in ("PySide6", "gi", "dbus"):
         fi
     done
 
-    echo "Systemd services:"
-    for svc in predatorsensed.service power-profiles-daemon.service; do
-        if command -v systemctl >/dev/null 2>&1; then
+    if [[ "${INIT_SYSTEM}" == "systemd" ]] && command -v systemctl >/dev/null 2>&1; then
+        echo "Systemd services:"
+        for svc in predatorsensed.service power-profiles-daemon.service; do
             local state
             state="$(systemctl is-active "${svc}" 2>/dev/null || true)"
             echo "  ${svc}: ${state:-inactive}"
+        done
+        if [[ ${EUID} -ne 0 ]] || [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+            local user_state
+            user_state="$(systemctl --user is-active predatorsense-hotkey.service 2>/dev/null || true)"
+            echo "  predatorsense-hotkey.service (user): ${user_state:-inactive}"
         fi
-    done
+    elif [[ "${INIT_SYSTEM}" == "openrc" ]] && command -v rc-service >/dev/null 2>&1; then
+        echo "OpenRC services:"
+        for svc in predatorsensed dbus power-profiles-daemon; do
+            if [[ -x "/etc/init.d/${svc}" ]]; then
+                local state
+                state="$(rc-service "${svc}" status 2>/dev/null | head -n 1 || echo 'stopped')"
+                echo "  ${svc}: ${state}"
+            else
+                echo "  ${svc}: not installed"
+            fi
+        done
+    fi
 
     echo "Hardware sysfs:"
     if compgen -G "/sys/bus/wmi/devices/7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56*" >/dev/null; then
@@ -170,7 +555,16 @@ for mod in ("PySide6", "gi", "dbus"):
             fi
         done
     fi
+
+    if [[ ${missing_deps} -ne 0 ]]; then
+        echo ""
+        log "Missing dependencies detected. Install command for ${DISTRO_FAMILY}:"
+        print_distro_install_cmd "${DISTRO_FAMILY}"
+    fi
 }
+
+detect_distro
+detect_init_system
 
 if [[ ${CHECK_ONLY} -eq 1 ]]; then
     check_host_readiness
@@ -190,6 +584,7 @@ require_file() {
     fi
 }
 
+log "Detected distribution: ${DISTRO_PRETTY} (family=${DISTRO_FAMILY}, init=${INIT_SYSTEM})"
 log "Verifying source artifacts in ${SCRIPT_DIR}..."
 require_file "dkms.conf"
 require_file "kernel/predator_sense.c"
@@ -206,6 +601,16 @@ if [[ ${HOST_ONLY} -eq 0 ]]; then
     require_file "packaging/desktop/${APP_ID}.desktop"
     require_file "packaging/desktop/${APP_ID}.metainfo.xml"
     require_file "predatorsense/assets/${APP_ID}.svg"
+fi
+
+if ! KHEADERS_DIR="$(resolve_kernel_headers_dir)"; then
+    if [[ ${DRY_RUN} -eq 1 ]]; then
+        warn "Kernel headers not found for ${KVER} (checked /lib/modules/${KVER}/build and /usr/lib/modules/${KVER}/build)."
+    else
+        echo "Error: Kernel headers missing for ${KVER}." >&2
+        print_distro_install_cmd "${DISTRO_FAMILY}" >&2
+        exit 1
+    fi
 fi
 
 # 1. Kernel module (DKMS preferred, direct make fallback)
@@ -231,13 +636,21 @@ if [[ ${SKIP_DKMS} -eq 0 ]] && command -v dkms >/dev/null 2>&1; then
         dkms install -m "${PKG_NAME}" -v "${PKG_VERSION}" -k "${KVER}" --force
     fi
 else
+    MOD_DEST_DIR="$(resolve_modules_install_dir)"
     log "DKMS unavailable or skipped; building and installing kernel module directly for ${KVER}..."
     run_cmd make -C "${SCRIPT_DIR}/kernel" KVER="${KVER}"
-    run_cmd install -Dm644 "${SCRIPT_DIR}/kernel/predator_sense.ko" "/lib/modules/${KVER}/updates/predator_sense.ko"
+    run_cmd install -Dm644 "${SCRIPT_DIR}/kernel/predator_sense.ko" "${MOD_DEST_DIR}/predator_sense.ko"
     run_cmd depmod -a "${KVER}"
 fi
 
-# 2. modprobe.d (safe blacklist facer) & modules-load.d
+# 2. Udev rules (installed before loading module so new devices get rules immediately)
+log "Installing udev rules..."
+run_cmd install -Dm644 "${SCRIPT_DIR}/udev/99-predator-sense.rules" /etc/udev/rules.d/99-predator-sense.rules
+if command -v udevadm >/dev/null 2>&1; then
+    run_cmd udevadm control --reload-rules
+fi
+
+# 3. modprobe.d (safe blacklist facer) & modules-load.d
 log "Installing modprobe.d (blacklist facer) and modules-load.d configuration..."
 run_cmd install -Dm644 "${SCRIPT_DIR}/kernel/predator-sense.modprobe.conf" /etc/modprobe.d/predator-sense.conf
 run_cmd install -Dm644 "${SCRIPT_DIR}/kernel/predator-sense.modules-load.conf" /etc/modules-load.d/predator-sense.conf
@@ -254,19 +667,16 @@ else
     modprobe predator_sense || warn "modprobe predator_sense failed; check dmesg and kernel headers."
 fi
 
-# 3. Udev rules & trigger
-log "Installing udev rules and reloading udev..."
-run_cmd install -Dm644 "${SCRIPT_DIR}/udev/99-predator-sense.rules" /etc/udev/rules.d/99-predator-sense.rules
 if command -v udevadm >/dev/null 2>&1; then
-    run_cmd udevadm control --reload-rules
     run_cmd udevadm trigger --action=add --subsystem-match=wmi --subsystem-match=hwmon --subsystem-match=leds --subsystem-match=hidraw
+    run_cmd udevadm settle || true
 fi
 
-# 4. Python package (PEP 517 wheel build + install without --break-system-packages errors)
+# 4. Python package (PEP 517 wheel build + install across site-packages and Debian/Ubuntu dist-packages)
 install_python_pkg() {
-    log "Installing Python package (predatorsense, predatorsense-gui, predatorsensed)..."
+    log "Installing Python package (predatorsense, predatorsense-gui, predatorsense-hotkey, predatorsensed)..."
     if [[ ${DRY_RUN} -eq 1 ]]; then
-        echo "[dry-run] Build PEP517 wheel from ${SCRIPT_DIR} and install into active Python site-packages"
+        echo "[dry-run] Build PEP517 wheel from ${SCRIPT_DIR} and install into active Python site-packages/dist-packages"
         return 0
     fi
 
@@ -287,6 +697,7 @@ install_python_pkg() {
         python3 -m pip wheel --no-build-isolation --no-deps --wheel-dir "${tmp_wheel_dir}" "${tmp_src_dir}"
     else
         echo "Error: Neither 'python3 -m build' nor 'python3 -m pip' is available." >&2
+        print_distro_install_cmd "${DISTRO_FAMILY}" >&2
         exit 1
     fi
 
@@ -310,41 +721,34 @@ install_python_pkg() {
         python3 -m pip install "${pip_flags[@]}" "${wheel_file}"
     else
         echo "Error: Neither 'python3 -m installer' nor 'python3 -m pip' is available." >&2
+        print_distro_install_cmd "${DISTRO_FAMILY}" >&2
         exit 1
     fi
 }
 
 install_python_pkg
 
-# 5. Daemon systemd unit, D-Bus system policy/service, and PolicyKit policy
-log "Installing predatorsensed systemd service, D-Bus policy, and PolicyKit action..."
-run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/systemd/predatorsensed.service" /etc/systemd/system/predatorsensed.service
-run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/dbus/org.predatorsense.Daemon.conf" /etc/dbus-1/system.d/org.predatorsense.Daemon.conf
+# 5. Daemon service (systemd / OpenRC / runit / s6 / dinit / sysvinit), D-Bus, and PolicyKit
+log "Installing predatorsensed service (${INIT_SYSTEM}), D-Bus policy, and PolicyKit action..."
+run_cmd rm -f /etc/dbus-1/system.d/org.predatorsense.Daemon.conf
+run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/dbus/org.predatorsense.Daemon.conf" "${PREFIX}/share/dbus-1/system.d/org.predatorsense.Daemon.conf"
 run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/dbus/org.predatorsense.Daemon.service" "${PREFIX}/share/dbus-1/system-services/org.predatorsense.Daemon.service"
 run_cmd install -Dm644 "${SCRIPT_DIR}/daemon/polkit/org.predatorsense.policy" "${PREFIX}/share/polkit-1/actions/org.predatorsense.policy"
 
+DAEMON_BIN="/usr/bin/predatorsensed"
 if [[ ${DRY_RUN} -eq 0 ]]; then
     scripts_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-    daemon_bin="${scripts_dir}/predatorsensed"
-    if [[ ! -x "${daemon_bin}" ]] && command -v predatorsensed >/dev/null 2>&1; then
-        daemon_bin="$(command -v predatorsensed)"
+    if [[ -x "${scripts_dir}/predatorsensed" ]]; then
+        DAEMON_BIN="${scripts_dir}/predatorsensed"
+    elif command -v predatorsensed >/dev/null 2>&1; then
+        DAEMON_BIN="$(command -v predatorsensed)"
     fi
-    if [[ -x "${daemon_bin}" && "${daemon_bin}" != "/usr/bin/predatorsensed" ]]; then
-        sed -i "s|/usr/bin/predatorsensed|${daemon_bin}|g" \
-            /etc/systemd/system/predatorsensed.service \
-            "${PREFIX}/share/dbus-1/system-services/org.predatorsense.Daemon.service"
+    if [[ "${DAEMON_BIN}" != "/usr/bin/predatorsensed" ]]; then
+        sed -i "s|/usr/bin/predatorsensed|${DAEMON_BIN}|g" "${PREFIX}/share/dbus-1/system-services/org.predatorsense.Daemon.service"
     fi
 fi
 
-if command -v systemctl >/dev/null 2>&1; then
-    run_cmd systemctl daemon-reload
-    run_cmd systemctl reload dbus.service || true
-    run_cmd systemctl enable --now predatorsensed.service
-    if [[ ${DRY_RUN} -eq 1 ]] || systemctl is-active --quiet power-profiles-daemon.service; then
-        log "Reloading power-profiles-daemon so it detects predator_sense platform_profile..."
-        run_cmd systemctl try-restart power-profiles-daemon.service || true
-    fi
-fi
+install_init_service "${DAEMON_BIN}"
 
 # 6. Desktop entry, AppStream metainfo, and SVG icon (skipped in --host-only)
 if [[ ${HOST_ONLY} -eq 0 ]]; then
@@ -360,6 +764,13 @@ if [[ ${HOST_ONLY} -eq 0 ]]; then
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         run_cmd gtk-update-icon-cache -q -t -f "${PREFIX}/share/icons/hicolor" || true
+    fi
+
+    if [[ ${DRY_RUN} -eq 0 ]]; then
+        hotkey_bin="${scripts_dir}/predatorsense-hotkey"
+        if [[ -x "${hotkey_bin}" ]] || command -v predatorsense-hotkey >/dev/null 2>&1; then
+            log "Predator key launcher installed (enable in GUI Settings or run: predatorsense-hotkey)."
+        fi
     fi
 else
     log "Host-only mode: skipped desktop entry, metainfo, and icon (for Flatpak companion setup)."

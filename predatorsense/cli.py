@@ -17,7 +17,7 @@ from .protocol import (
     RGB_MODES,
     parse_hex_color,
 )
-from .usb_hid import USB_RGB_EFFECTS
+from .usb_hid import USB_RGB_EFFECTS, map_4zone_to_grid
 
 
 def _print_json(data: Any) -> None:
@@ -34,6 +34,8 @@ def cmd_analyze(client: BackendClient, as_json: bool = False) -> int:
     fans = report["fans"]
     therm = report["thermal"]
     light = report["lighting"]
+    oc = report.get("oc") or {}
+    utilities = report.get("utilities") or {}
 
     print(f"Machine       : {ident.get('sys_vendor') or 'Unknown'} / {ident.get('product_name') or 'Unknown'}")
     print(f"Series / Gen  : {ident.get('series')} ({ident.get('generation')})")
@@ -45,15 +47,29 @@ def cmd_analyze(client: BackendClient, as_json: bool = False) -> int:
     print(f"Platform Prof : {drv['platform_profile_path'] or '-'}")
     print(f"Fans          : {', '.join(fans['supported']) or 'none detected'}")
     print(f"Thermal       : {therm['scheme']} ({', '.join(therm['available_power_modes'])})")
-    print(f"EC Lighting   : 4-zone={light['ec_4zone']}  lightbar={light['ec_lightbar']}")
+    kbd_mode = light.get("keyboard_mode") or ("4zone" if light.get("ec_4zone") else "unknown")
+    print(
+        f"Keyboard RGB  : mode={kbd_mode}  perkey={bool(light.get('perkey_rgb'))}  "
+        f"ec_4zone={light['ec_4zone']}  music_sync={bool(light.get('supports_music_sync'))}"
+    )
+    print(
+        f"Lightbar      : {light.get('lightbar_transport') or ('ec_wmi' if light.get('ec_lightbar') else 'none')}"
+    )
+    if light.get("supported_effects"):
+        print(f"Kbd Effects   : {', '.join(light['supported_effects'])}")
     usb_devs = light.get("usb_hid_devices") or []
     print(f"USB HID RGB   : {len(usb_devs)} device(s)")
     for d in usb_devs:
         print(f"  - {d['path']} [{d['vid']}:{d['pid']}] {d['controller']} rw={d['writable']}")
     for g in report.get("gpus") or []:
-        oc = g.get("oc_offsets_mhz") or {}
-        oc_str = f" OC={oc}" if oc else ""
+        oc_map = g.get("oc_offsets_mhz") or {}
+        oc_str = f" OC={oc_map}" if oc_map else ""
         print(f"GPU ({g['card']})   : {g['vendor_id']}:{g['device_id']} status={g['runtime_status']}{oc_str}")
+    if any(oc.values()):
+        print(f"OC Support    : gpu={oc.get('gpu_supported')} cpu={oc.get('cpu_supported')} pl={oc.get('pl_cpu_supported')}")
+    supported_utils = [u for u in utilities.values() if isinstance(u, dict) and u.get("supported")]
+    if supported_utils:
+        print(f"Utilities     : {', '.join(str(u['key']) for u in supported_utils)}")
     if drv.get("facer_loaded"):
         print("Warning       : Out-of-tree 'facer' driver detected (may conflict with WMI/hotkeys)")
     return 0
@@ -167,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--zones", nargs=4, metavar=("Z1", "Z2", "Z3", "Z4"), help="4 hex colors")
     p_st.add_argument("--target", default="auto", help="auto|ec|keyboard|usb_04f2|usb_05af")
 
-    all_effects = tuple(dict.fromkeys([*RGB_MODES.keys(), *USB_RGB_EFFECTS.keys()]))
+    all_effects = tuple(dict.fromkeys(["off", *RGB_MODES.keys(), *USB_RGB_EFFECTS.keys()]))
     p_ef = rgb_sub.add_parser("effect", parents=[common], help="Set animated keyboard RGB effect")
     p_ef.add_argument("mode", choices=all_effects)
     p_ef.add_argument("--speed", type=int, default=5, help="0..9")
@@ -176,28 +192,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_ef.add_argument("--color", default="#00C8FF")
     p_ef.add_argument("--target", default="auto", help="auto|ec|keyboard|usb_04f2|usb_05af")
 
+    p_pk = rgb_sub.add_parser("perkey", parents=[common], help="Control Sunrex (05AF) Per-Key RGB matrix")
+    p_pk.add_argument("--color", help="Solid #RRGGBB color for all keys")
+    p_pk.add_argument("--zones", nargs=4, metavar=("Z1", "Z2", "Z3", "Z4"), help="4 hex colors interpolated across keys")
+    p_pk.add_argument("--matrix-hex", help="Raw hex RGB matrix payload (up to 512 bytes)")
+    p_pk.add_argument("--clear", action="store_true", help="Turn off all per-key LEDs")
+    p_pk.add_argument("--brightness", type=int, default=100, help="0..100")
+    p_pk.add_argument("--layout", choices=("matrix", "O"), default="matrix")
+
     p_lb = sub.add_parser("lightbar", parents=[common], help="Control EC\\ACPI2 or USB HID Lightbar")
     p_lb.add_argument("mode", choices=all_effects)
     p_lb.add_argument("--color", default="#00C8FF")
+    p_lb.add_argument("--zones", nargs="+", help="Optional list of #RRGGBB colors for multi-zone lightbar")
     p_lb.add_argument("--speed", type=int, default=5)
     p_lb.add_argument("--brightness", type=int, default=100)
     p_lb.add_argument("--direction", choices=tuple(DIRECTION_CODES), default="rtl")
 
-    p_set = sub.add_parser("setting", parents=[common], help="Configure hardware feature settings")
+    p_set = sub.add_parser("setting", parents=[common], help="Inspect or configure detected hardware utilities")
+    p_set.add_argument("--list", action="store_true", help="List utilities supported on this machine and their values")
     p_set.add_argument(
         "name",
+        nargs="?",
         choices=(
             "turbo_led",
             "lcd_overdrive",
             "win_key_lock",
             "kbd_timeout_30s",
+            "backlight_30s",
+            "kbd_30s_timeout",
             "boot_sound_logo",
+            "boot_sound",
             "usb_charging",
+            "usb_off_charging",
             "gpu_mode",
             "battery_charge_limit",
+            "battery_health_limit",
         ),
     )
-    p_set.add_argument("value", help="on/off or numeric value (e.g. 80/100 for battery_charge_limit, 0..3 for gpu_mode)")
+    p_set.add_argument("value", nargs="?", help="on/off or numeric value (e.g. 80/100 for battery_charge_limit, 0..3 for gpu_mode)")
 
     return p
 
@@ -272,28 +304,75 @@ def main(argv: Optional[List[str]] = None) -> int:
                     _print_json(res)
                 else:
                     print(f"Keyboard RGB effect set to {args.mode}")
+            elif args.rgb_cmd == "perkey":
+                if args.clear:
+                    res = client.set_perkey_rgb(clear=True, layout=args.layout)
+                elif args.zones:
+                    z_cols = [parse_hex_color(c) for c in args.zones]
+                    grid = map_4zone_to_grid(z_cols, rows=6, cols=21)
+                    res = client.set_perkey_rgb(colors=grid, brightness=args.brightness, layout=args.layout)
+                elif args.matrix_hex:
+                    res = client.set_perkey_rgb(
+                        matrix_rgb=bytes.fromhex(args.matrix_hex),
+                        brightness=args.brightness,
+                        layout=args.layout,
+                    )
+                else:
+                    c = parse_hex_color(args.color or "#00C8FF")
+                    res = client.set_perkey_rgb(fill_rgb=c, brightness=args.brightness, layout=args.layout)
+                if args.json:
+                    _print_json(res)
+                else:
+                    print(f"Per-key RGB updated (chunks={res.get('chunks')})")
         elif args.cmd == "lightbar":
             rgb = parse_hex_color(args.color)
+            lb_zones = [parse_hex_color(z) for z in args.zones] if args.zones else None
             res = client.set_lightbar(
                 args.mode,
                 rgb=rgb,
                 speed=args.speed,
                 brightness=args.brightness,
                 direction=args.direction,
+                zones=lb_zones,
             )
             if args.json:
                 _print_json(res)
             else:
                 print(f"Lightbar set to {args.mode}")
         elif args.cmd == "setting":
-            val = int(args.value) if args.name in ("gpu_mode", "battery_charge_limit") and args.value.isdigit() else _parse_bool_or_int(args.value)
+            if args.list or args.name is None:
+                caps = client.analyze_hardware()
+                st = client.get_status()
+                utilities = caps.get("utilities") or {}
+                cur_settings = st.get("settings") or {}
+                if args.json:
+                    _print_json({"utilities": utilities, "values": cur_settings})
+                else:
+                    supported = [u for u in utilities.values() if isinstance(u, dict) and u.get("supported")]
+                    if not supported:
+                        print("No optional hardware utilities detected on this machine.")
+                    for u in supported:
+                        k = u["key"]
+                        val_cur = st.get("turbo_led") if k == "turbo_led" else cur_settings.get(k)
+                        print(f"{k:<22} value={val_cur!r:<8} kind={u.get('kind')} source={u.get('source')}")
+                return 0
+            if args.value is None:
+                parser.error("setting requires both <name> and <value> (or pass --list)")
+            val = int(args.value) if args.name in ("gpu_mode", "battery_charge_limit", "boot_sound_logo", "boot_sound", "battery_health_limit") and args.value.isdigit() else _parse_bool_or_int(args.value)
             res = client.set_setting(args.name, val)
             if args.json:
                 _print_json(res)
             else:
                 print(f"Setting {args.name} updated to {val}")
     except PermissionError as exc:
-        print(f"Permission error: {exc}. Enable predatorsensed or install udev rules.", file=sys.stderr)
+        msg = str(exc)
+        if "PolicyKit" in msg or "PermissionDenied" in msg:
+            print(
+                f"Authorization error: {msg}. Ensure a PolicyKit agent is running or reinstall/restart predatorsensed (`sudo ./install.sh`).",
+                file=sys.stderr,
+            )
+        else:
+            print(f"Permission error: {msg}. Enable predatorsensed or install udev rules (`sudo ./install.sh`).", file=sys.stderr)
         return 1
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

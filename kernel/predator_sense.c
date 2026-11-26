@@ -233,7 +233,12 @@ static const struct ps_mode_entry ps_logical_modes[PS_MODE_COUNT] = {
 
 struct ps_data {
 	struct wmi_device *wdev;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
 	struct device *ppdev;
+#else
+	struct platform_profile_handler pp_handler;
+	bool pp_registered;
+#endif
 	struct device *hwmon_dev;
 	struct led_classdev kbd_led;
 	struct mutex lock;
@@ -276,6 +281,7 @@ struct ps_data {
 	u8 kbd_direction;
 	u8 kbd_color[3];
 	u8 zone_colors[4][3];
+	bool kbd_zones_active;
 	bool kbd_timeout_30s;
 
 	bool lightbar_on;
@@ -290,6 +296,7 @@ struct ps_data {
 
 /* Global auxiliary WMI device pointers and locks */
 static DEFINE_MUTEX(ps_aux_lock);
+static DEFINE_MUTEX(ps_primary_lock);
 static DEFINE_MUTEX(ps_apge_lock);
 static DEFINE_MUTEX(ps_battery_lock);
 static struct ps_data *ps_primary_data;
@@ -382,34 +389,43 @@ static int ps_wmi_eval_buf(struct ps_data *data, u32 method_id, const u8 *buf,
 			       buf, len, out_val, NULL, NULL);
 }
 
-static int ps_apge_get(u64 selector, u64 *out_val)
+static int ps_eval_aux_wdev(struct wmi_device **wdev_ptr, struct mutex *dev_lock,
+			    u32 method_id, const void *in_buf, size_t in_len,
+			    u64 *out_val, u8 *out_bytes, size_t *out_len)
 {
-	__le64 le_in = cpu_to_le64(selector);
 	struct wmi_device *wdev;
+	int ret;
 
 	mutex_lock(&ps_aux_lock);
-	wdev = ps_apge_action_wdev;
+	wdev = *wdev_ptr;
+	if (wdev)
+		get_device(&wdev->dev);
 	mutex_unlock(&ps_aux_lock);
 	if (!wdev)
 		return -ENODEV;
 
-	return ps_wmi_eval_raw(wdev, &ps_apge_lock, PS_APGE_GET_FUNCTION,
-			       &le_in, sizeof(le_in), out_val, NULL, NULL);
+	ret = ps_wmi_eval_raw(wdev, dev_lock, method_id, in_buf, in_len,
+			      out_val, out_bytes, out_len);
+	put_device(&wdev->dev);
+	return ret;
+}
+
+static int ps_apge_get(u64 selector, u64 *out_val)
+{
+	__le64 le_in = cpu_to_le64(selector);
+
+	return ps_eval_aux_wdev(&ps_apge_action_wdev, &ps_apge_lock,
+				PS_APGE_GET_FUNCTION, &le_in, sizeof(le_in),
+				out_val, NULL, NULL);
 }
 
 static int ps_apge_set(u64 input, u64 *out_val)
 {
 	__le64 le_in = cpu_to_le64(input);
-	struct wmi_device *wdev;
 
-	mutex_lock(&ps_aux_lock);
-	wdev = ps_apge_action_wdev;
-	mutex_unlock(&ps_aux_lock);
-	if (!wdev)
-		return -ENODEV;
-
-	return ps_wmi_eval_raw(wdev, &ps_apge_lock, PS_APGE_SET_FUNCTION,
-			       &le_in, sizeof(le_in), out_val, NULL, NULL);
+	return ps_eval_aux_wdev(&ps_apge_action_wdev, &ps_apge_lock,
+				PS_APGE_SET_FUNCTION, &le_in, sizeof(le_in),
+				out_val, NULL, NULL);
 }
 
 /* ---- SMBIOS & Series Detection ---- */
@@ -580,6 +596,7 @@ static int ps_set_operating_mode(struct ps_data *data, enum ps_logical_mode lm)
 	return 0;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
 static int ps_platform_profile_probe(void *drvdata, unsigned long *choices)
 {
 	struct ps_data *data = drvdata;
@@ -628,6 +645,92 @@ static const struct platform_profile_ops ps_platform_profile_ops = {
 	.profile_get = ps_platform_profile_get,
 	.profile_set = ps_platform_profile_set,
 };
+
+static void ps_pp_register(struct ps_data *data)
+{
+	data->ppdev = devm_platform_profile_register(&data->wdev->dev, DRIVER_NAME,
+						     data, &ps_platform_profile_ops);
+	if (IS_ERR(data->ppdev)) {
+		dev_warn(&data->wdev->dev, "platform_profile registration failed: %ld\n",
+			 PTR_ERR(data->ppdev));
+		data->ppdev = NULL;
+	}
+}
+
+static void ps_pp_unregister(struct ps_data *data)
+{
+}
+
+static void ps_pp_notify(struct ps_data *data)
+{
+	if (data && data->ppdev)
+		platform_profile_notify(data->ppdev);
+}
+#else
+static int ps_platform_profile_get_old(struct platform_profile_handler *pprof,
+				       enum platform_profile_option *profile)
+{
+	struct ps_data *data = container_of(pprof, struct ps_data, pp_handler);
+	enum ps_logical_mode lm;
+	u8 hw_code = 0;
+	int ret;
+
+	ret = ps_get_operating_mode(data, &hw_code);
+	if (ret)
+		return ret;
+
+	ret = ps_hw_code_to_logical(data, hw_code, &lm);
+	if (ret)
+		return ret;
+
+	*profile = ps_logical_modes[lm].pp_opt;
+	return 0;
+}
+
+static int ps_platform_profile_set_old(struct platform_profile_handler *pprof,
+				       enum platform_profile_option profile)
+{
+	struct ps_data *data = container_of(pprof, struct ps_data, pp_handler);
+	int i;
+
+	for (i = 0; i < PS_MODE_COUNT; i++) {
+		if (ps_logical_modes[i].pp_opt == profile)
+			return ps_set_operating_mode(data, i);
+	}
+	return -EOPNOTSUPP;
+}
+
+static void ps_pp_register(struct ps_data *data)
+{
+	int i, ret;
+
+	data->pp_handler.profile_get = ps_platform_profile_get_old;
+	data->pp_handler.profile_set = ps_platform_profile_set_old;
+	for (i = 0; i < PS_MODE_COUNT; i++) {
+		if (ps_mode_supported(data, i))
+			set_bit(ps_logical_modes[i].pp_opt, data->pp_handler.choices);
+	}
+	ret = platform_profile_register(&data->pp_handler);
+	if (ret)
+		dev_warn(&data->wdev->dev, "platform_profile registration failed: %d\n", ret);
+	else
+		data->pp_registered = true;
+}
+
+static void ps_pp_unregister(struct ps_data *data)
+{
+	if (data->pp_registered) {
+		platform_profile_remove();
+		data->pp_registered = false;
+	}
+}
+
+static void ps_pp_notify(struct ps_data *data)
+{
+	if (data && data->pp_registered)
+		platform_profile_notify();
+}
+#endif
 
 /* ---- Fan Behavior & Speed Helpers ---- */
 
@@ -821,6 +924,7 @@ static int ps_set_kbd_effect(struct ps_data *data, u8 mode, u8 speed, u8 brightn
 		data->kbd_color[0] = r;
 		data->kbd_color[1] = g;
 		data->kbd_color[2] = b;
+		data->kbd_zones_active = false;
 	}
 	return ret;
 }
@@ -828,27 +932,38 @@ static int ps_set_kbd_effect(struct ps_data *data, u8 mode, u8 speed, u8 brightn
 static int ps_set_kbd_static_zones(struct ps_data *data, u8 brightness, const u8 colors[4][3])
 {
 	u8 payload[16] = { 0 };
+	bool need_init;
 	int ret, z;
 
 	if (brightness > 100)
 		return -EINVAL;
 
-	ret = ps_enable_kbd_zones(data, brightness > 0 ? 0x0F : 0x00);
-	if (ret)
-		return ret;
+	need_init = !data->kbd_zones_active || data->kbd_mode != 0 ||
+		    data->kbd_brightness != brightness || brightness == 0;
 
-	payload[2] = brightness;
-	payload[8] = 0x03;
-	payload[9] = 0x01;
-	ret = ps_wmi_eval_buf(data, PS_WMI_SET_KB_BACKLIGHT, payload, sizeof(payload), NULL);
-	if (ret)
-		return ret;
+	if (need_init) {
+		ret = ps_enable_kbd_zones(data, brightness > 0 ? 0x0F : 0x00);
+		if (ret)
+			return ret;
+
+		payload[2] = brightness;
+		payload[8] = 0x03;
+		payload[9] = 0x01;
+		ret = ps_wmi_eval_buf(data, PS_WMI_SET_KB_BACKLIGHT, payload, sizeof(payload), NULL);
+		if (ret)
+			return ret;
+	}
 
 	for (z = 0; z < 4; z++) {
-		u64 val = ((u64)colors[z][0] << 24) |
-			  ((u64)colors[z][1] << 16) |
-			  ((u64)colors[z][2] << 8)  |
-			  BIT(z);
+		u64 val;
+
+		if (!need_init && memcmp(data->zone_colors[z], colors[z], 3) == 0)
+			continue;
+
+		val = ((u64)colors[z][0] << 24) |
+		      ((u64)colors[z][1] << 16) |
+		      ((u64)colors[z][2] << 8)  |
+		      BIT(z);
 		ret = ps_wmi_eval_u64(data, PS_WMI_SET_GAMING_RGB_KB, val, NULL);
 		if (ret)
 			return ret;
@@ -857,6 +972,7 @@ static int ps_set_kbd_static_zones(struct ps_data *data, u8 brightness, const u8
 
 	data->kbd_mode = 0;
 	data->kbd_brightness = brightness;
+	data->kbd_zones_active = (brightness > 0);
 	return 0;
 }
 
@@ -978,17 +1094,11 @@ static int ps_battery_get_health(struct ps_data *data, bool *supported, bool *en
 	u8 in_buf[4] = { 1, 1, 0, 0 };
 	u8 out_buf[8] = { 0 };
 	size_t out_len = sizeof(out_buf);
-	struct wmi_device *wdev;
 	int ret;
 
-	mutex_lock(&ps_aux_lock);
-	wdev = ps_battery_wdev;
-	mutex_unlock(&ps_aux_lock);
-	if (!wdev)
-		return -ENODEV;
-
-	ret = ps_wmi_eval_raw(wdev, &ps_battery_lock, PS_BAT_GET_HEALTH_STATUS,
-			      in_buf, sizeof(in_buf), NULL, out_buf, &out_len);
+	ret = ps_eval_aux_wdev(&ps_battery_wdev, &ps_battery_lock,
+			       PS_BAT_GET_HEALTH_STATUS, in_buf, sizeof(in_buf),
+			       NULL, out_buf, &out_len);
 	if (ret)
 		return ret;
 	if (out_len < 5)
@@ -1005,17 +1115,11 @@ static int ps_battery_set_health(struct ps_data *data, bool enable)
 {
 	u8 in_buf[24] = { 1, 1, enable ? 1 : 0, 0 };
 	u64 out = 0;
-	struct wmi_device *wdev;
 	int ret;
 
-	mutex_lock(&ps_aux_lock);
-	wdev = ps_battery_wdev;
-	mutex_unlock(&ps_aux_lock);
-	if (!wdev)
-		return -ENODEV;
-
-	ret = ps_wmi_eval_raw(wdev, &ps_battery_lock, PS_BAT_SET_HEALTH_CONTROL,
-			      in_buf, sizeof(in_buf), &out, NULL, NULL);
+	ret = ps_eval_aux_wdev(&ps_battery_wdev, &ps_battery_lock,
+			       PS_BAT_SET_HEALTH_CONTROL, in_buf, sizeof(in_buf),
+			       &out, NULL, NULL);
 	if (ret)
 		return ret;
 	return (out & 0xFF) ? -EIO : 0;
@@ -1206,7 +1310,7 @@ static const struct hwmon_chip_info ps_hwmon_chip_info = {
 static int ps_kbd_led_set(struct led_classdev *led_cdev, enum led_brightness brightness)
 {
 	struct ps_data *data = container_of(led_cdev, struct ps_data, kbd_led);
-	u8 br = clamp_val((u8)brightness, 0, 100);
+	u8 br = (u8)clamp_t(unsigned int, brightness, 0, 100);
 
 	if (data->kbd_mode == 0)
 		return ps_set_kbd_static_zones(data, br, data->zone_colors);
@@ -1265,8 +1369,7 @@ static ssize_t power_mode_store(struct device *dev, struct device_attribute *att
 	ret = ps_set_operating_mode(data, lm);
 	if (ret)
 		return ret;
-	if (data->ppdev)
-		platform_profile_notify(data->ppdev);
+	ps_pp_notify(data);
 	return count;
 }
 static DEVICE_ATTR_RW(power_mode);
@@ -2079,11 +2182,64 @@ static const struct attribute_group *ps_groups[] = {
 
 /* ---- Primary WMI Driver (AcerGamingFunction) ---- */
 
+static void ps_probe_apge_caps(struct ps_data *data)
+{
+	u64 out = 0;
+
+	if (ps_apge_get(PS_APGE_SEL_LCD_OVERDRIVE, &out) == 0 && (out & 0xFF) == 0)
+		data->cap_lcd_overdrive = true;
+
+	if (ps_apge_get(PS_APGE_SEL_WIN_KEY, &out) == 0 && (out & 0xFF) == 0)
+		data->cap_win_key_lock = true;
+
+	if (ps_apge_get(PS_APGE_SEL_BACKLIGHT_GET, &out) == 0 && (out & 0xFF) == 0) {
+		data->cap_kbd_timeout_30s = true;
+		data->kbd_timeout_30s = ((out >> 40) & 0xFF) != 0;
+	}
+}
+
+static void ps_probe_battery_caps(struct ps_data *data)
+{
+	bool bat_sup = false;
+
+	if (ps_battery_get_health(data, &bat_sup, NULL) == 0 && bat_sup)
+		data->cap_battery_limit = true;
+}
+
+static void ps_refresh_primary_caps(bool probe_apge, bool probe_battery)
+{
+	struct ps_data *primary;
+	struct wmi_device *wdev = NULL;
+
+	mutex_lock(&ps_primary_lock);
+	mutex_lock(&ps_aux_lock);
+	primary = ps_primary_data;
+	if (primary && primary->wdev) {
+		wdev = primary->wdev;
+		get_device(&wdev->dev);
+	}
+	mutex_unlock(&ps_aux_lock);
+
+	if (!wdev) {
+		mutex_unlock(&ps_primary_lock);
+		return;
+	}
+
+	if (probe_apge)
+		ps_probe_apge_caps(primary);
+	if (probe_battery)
+		ps_probe_battery_caps(primary);
+
+	sysfs_update_group(&wdev->dev.kobj, &ps_opt_group);
+	kobject_uevent(&wdev->dev.kobj, KOBJ_CHANGE);
+	put_device(&wdev->dev);
+	mutex_unlock(&ps_primary_lock);
+}
+
 static void ps_probe_capabilities(struct ps_data *data)
 {
 	u64 out = 0;
 	long tmp = 0;
-	bool bat_sup = false;
 
 	if (ps_wmi_eval_u32(data, PS_WMI_GET_MISC_SETTING, PS_MISC_DGPU_MODE_CAP, &out) == 0 &&
 	    (out & 0xFF) == 0)
@@ -2112,19 +2268,8 @@ static void ps_probe_capabilities(struct ps_data *data)
 	    (out & 0xFF) == 0)
 		data->cap_usb_charging = true;
 
-	if (ps_apge_get(PS_APGE_SEL_LCD_OVERDRIVE, &out) == 0 && (out & 0xFF) == 0)
-		data->cap_lcd_overdrive = true;
-
-	if (ps_apge_get(PS_APGE_SEL_WIN_KEY, &out) == 0 && (out & 0xFF) == 0)
-		data->cap_win_key_lock = true;
-
-	if (ps_apge_get(PS_APGE_SEL_BACKLIGHT_GET, &out) == 0 && (out & 0xFF) == 0) {
-		data->cap_kbd_timeout_30s = true;
-		data->kbd_timeout_30s = ((out >> 40) & 0xFF) != 0;
-	}
-
-	if (ps_battery_get_health(data, &bat_sup, NULL) == 0 && bat_sup)
-		data->cap_battery_limit = true;
+	ps_probe_apge_caps(data);
+	ps_probe_battery_caps(data);
 
 	if (ps_get_sysinfo_val(data, PS_SYSINFO_GPU2_TEMP, &tmp) == 0 && tmp > 0)
 		data->has_gpu2_temp = true;
@@ -2196,13 +2341,7 @@ static int ps_wmi_probe(struct wmi_device *wdev, const void *context)
 	}
 	ps_enable_kbd_zones(data, 0x0F);
 
-	data->ppdev = devm_platform_profile_register(&wdev->dev, DRIVER_NAME,
-						     data, &ps_platform_profile_ops);
-	if (IS_ERR(data->ppdev)) {
-		dev_warn(&wdev->dev, "platform_profile registration failed: %ld\n",
-			 PTR_ERR(data->ppdev));
-		data->ppdev = NULL;
-	}
+	ps_pp_register(data);
 
 	data->hwmon_dev = devm_hwmon_device_register_with_info(&wdev->dev, DRIVER_NAME,
 							       data, &ps_hwmon_chip_info, NULL);
@@ -2233,10 +2372,19 @@ static int ps_wmi_probe(struct wmi_device *wdev, const void *context)
 
 static void ps_wmi_remove(struct wmi_device *wdev)
 {
+	struct ps_data *data = dev_get_drvdata(&wdev->dev);
+
 	mutex_lock(&ps_aux_lock);
 	if (ps_primary_data && ps_primary_data->wdev == wdev)
 		ps_primary_data = NULL;
 	mutex_unlock(&ps_aux_lock);
+
+	/* Ensure any in-flight ps_refresh_primary_caps() finishes before devres frees data */
+	mutex_lock(&ps_primary_lock);
+	mutex_unlock(&ps_primary_lock);
+
+	if (data)
+		ps_pp_unregister(data);
 
 	dev_info(&wdev->dev, "PredatorSense WMI driver removed\n");
 }
@@ -2264,6 +2412,7 @@ static int ps_apge_action_probe(struct wmi_device *wdev, const void *context)
 	mutex_lock(&ps_aux_lock);
 	ps_apge_action_wdev = wdev;
 	mutex_unlock(&ps_aux_lock);
+	ps_refresh_primary_caps(true, false);
 	dev_info(&wdev->dev, "PredatorSense APGeAction WMI interface bound\n");
 	return 0;
 }
@@ -2274,6 +2423,10 @@ static void ps_apge_action_remove(struct wmi_device *wdev)
 	if (ps_apge_action_wdev == wdev)
 		ps_apge_action_wdev = NULL;
 	mutex_unlock(&ps_aux_lock);
+
+	/* Ensure any in-flight APGeAction WMI call completes before unbind finishes */
+	mutex_lock(&ps_apge_lock);
+	mutex_unlock(&ps_apge_lock);
 }
 
 static const struct wmi_device_id ps_apge_action_id_table[] = {
@@ -2359,11 +2512,16 @@ static void ps_handle_apge_event(struct wmi_device *wdev, const u8 *buf, size_t 
 		input_sync(idev);
 		input_report_key(idev, KEY_PROG1, 0);
 		input_sync(idev);
+	} else if (ev_type == 0x01 && idev) {
+		input_report_key(idev, KEY_PROG3, 1);
+		input_sync(idev);
+		input_report_key(idev, KEY_PROG3, 0);
+		input_sync(idev);
 	}
 	if (primary && primary->wdev)
 		kobject_uevent_env(&primary->wdev->dev.kobj, KOBJ_CHANGE, envp);
-	if (primary && primary->ppdev && (ev_type == 0x06 || ev_type == 0x07 || ev_type == 0x08))
-		platform_profile_notify(primary->ppdev);
+	if (primary && (ev_type == 0x06 || ev_type == 0x07 || ev_type == 0x08))
+		ps_pp_notify(primary);
 	mutex_unlock(&ps_aux_lock);
 }
 
@@ -2403,6 +2561,7 @@ static int ps_apge_event_probe(struct wmi_device *wdev, const void *context)
 	idev->id.bustype = BUS_HOST;
 	set_bit(EV_KEY, idev->evbit);
 	set_bit(KEY_PROG1, idev->keybit);
+	set_bit(KEY_PROG3, idev->keybit);
 
 	ret = input_register_device(idev);
 	if (ret) {
@@ -2458,6 +2617,7 @@ static int ps_battery_probe(struct wmi_device *wdev, const void *context)
 	mutex_lock(&ps_aux_lock);
 	ps_battery_wdev = wdev;
 	mutex_unlock(&ps_aux_lock);
+	ps_refresh_primary_caps(false, true);
 	dev_info(&wdev->dev, "PredatorSense BatteryControl WMI interface bound\n");
 	return 0;
 }
@@ -2468,6 +2628,10 @@ static void ps_battery_remove(struct wmi_device *wdev)
 	if (ps_battery_wdev == wdev)
 		ps_battery_wdev = NULL;
 	mutex_unlock(&ps_aux_lock);
+
+	/* Ensure any in-flight BatteryControl WMI call completes before unbind finishes */
+	mutex_lock(&ps_battery_lock);
+	mutex_unlock(&ps_battery_lock);
 }
 
 static const struct wmi_device_id ps_battery_id_table[] = {

@@ -7,9 +7,10 @@ finish-args:
   - --share=ipc
   - --socket=fallback-x11
   - --socket=wayland
+  - --socket=pulseaudio
   - --device=dri
-  - --socket=system-bus
-  - --talk-name=org.predatorsense.Daemon
+  - --system-talk-name=org.predatorsense.Daemon
+  - --talk-name=org.mpris.MediaPlayer2.*
   - --filesystem=/sys/class/dmi/id:ro
   - --filesystem=/sys/class/hwmon:ro
   - --filesystem=/sys/class/leds:ro
@@ -18,6 +19,8 @@ finish-args:
   - --filesystem=/sys/class/platform-profile:ro
   - --filesystem=/sys/bus/wmi:ro
   - --filesystem=/sys/bus/pci:ro
+  - --filesystem=/sys/devices:ro
+  - --filesystem=/sys/module:ro
   - --filesystem=/sys/firmware/acpi:ro
   - --filesystem=/run/predatorsensed.sock:rw
   - --env=QT_QPA_PLATFORM=wayland;xcb

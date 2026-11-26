@@ -2,6 +2,16 @@
 
 All notable changes to `predatorsense-linux` are documented in this file.
 
+## [1.2.0] - 2026-11-26
+
+### Added
+- **Redesigned True-Black PySide6 UI (`predatorsense/gui.py`)**: Cohesive multi-tab navigation, smooth Qt opacity/transition animations, high-contrast typography, and an easy-to-scan Diagnostics tab with Serial Number & SNID cards, Copy/Export actions, health pills, and sysfs permission badges.
+- **SMBIOS Type 1 Serial Number & Acer SNID Detection (`predatorsense/protocol.py`)**: Reads `/sys/class/dmi/id/product_serial` (with graceful `None` fallback when unprivileged without `predatorsensed`) and computes Acer SNID via `compute_snid()` (`TransferSNID`), exposed in `analyze_hardware()` and `get_status()`.
+- **M3 Tonal Spot Ambient Lighting (`predatorsense/ambient.py`)**: Material 3 Tonal Spot palette extraction and live ambient RGB lighting mode, plus album-sync benchmark and fixes (`tests/test_music_sync_benchmark.py`, `tests/test_ambient.py`).
+- **Predator Key Launcher (`predatorsense/hotkey.py`)**: Hardware Predator key (`XF86Launch3` / `KEY_PROG3`) listener and single-instance GUI raise/launch over D-Bus and evdev, with user-session systemd & XDG autostart management.
+- **Full X11 & Wayland Support**: Automatic Qt platform selection (`wayland`/`xcb`), session environment propagation (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `DBUS_SESSION_BUS_ADDRESS`), and Flatpak Wayland/X11 socket configuration.
+- **6-Distro & 6-Init-System Packaging**: Full multi-distro support for Debian, Ubuntu, Arch/CachyOS/Manjaro/EndeavourOS, openSUSE, Gentoo, and Fedora (`install.sh`, `uninstall.sh`, `packaging/{arch,debian,fedora,opensuse,gentoo}/`), plus service definitions and auto-detection for `systemd`, `OpenRC`, `runit`, `s6`, `dinit`, and `sysvinit` under `daemon/`.
+
 ## [1.0.0] - 2026-11-25
 
 ### Fixed

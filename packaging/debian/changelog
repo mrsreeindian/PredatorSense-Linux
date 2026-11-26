@@ -1,0 +1,14 @@
+predatorsense-linux (1.2.0-1) unstable; urgency=medium
+
+  * Release v1.2.0: UI redesign, Serial/SNID detection, M3 Tonal Spot ambient
+    light, album-sync benchmark & fixes, Predator key launcher, X11/Wayland
+    support, and 6-distro / 6-init-system support.
+
+ -- PredatorSense Linux Contributors <noreply@predatorsense.org>  Thu, 26 Nov 2026 20:00:00 +0000
+
+predatorsense-linux (1.0.0-1) unstable; urgency=medium
+
+  * Initial Debian/Ubuntu package release with DKMS driver, predatorsensed,
+    predatorsense CLI, predatorsense-hotkey, and PySide6 GUI.
+
+ -- PredatorSense Linux Contributors <noreply@predatorsense.org>  Thu, 26 Nov 2026 12:00:00 +0000

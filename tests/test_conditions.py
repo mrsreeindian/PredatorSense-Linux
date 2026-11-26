@@ -209,6 +209,79 @@ class HardwareConditionTests(unittest.TestCase):
         self.assertEqual(rc4, 0)
         self.assertEqual((wmi / "lightbar_behavior").read_text().strip(), "off")
 
+    def test_wmi_capabilities_fallback_lightbar_suppression_and_battery_limit(self) -> None:
+        _create_dmi(self.sys, "Predator PHN16-71")
+        wmi = self.sys / "bus/wmi/devices" / f"{WMI_GUID}-8"
+        wmi.mkdir(parents=True)
+        (wmi / "power_mode").write_text("balanced\n")
+        (wmi / "wmi_capabilities").write_text(
+            "sysinfo_fan_mask=0x0227\nsupported_profiles_mask=0x73\n"
+        )
+        # Generic sysfs lightbar nodes present on kernel driver, but PHN16-71 has no lightbar
+        (wmi / "lightbar_effect").write_text("0 5 100 1 0 200 255\n")
+        (wmi / "lightbar_color").write_text("100 0 200 255\n")
+        (wmi / "lightbar_behavior").write_text("0 0x00\n")
+        (wmi / "battery_charge_limit").write_text("100\n")
+
+        be = PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev))
+        rep = be.analyze_hardware()
+        self.assertEqual(rep["fans"]["sysinfo_mask"], 0x0227)
+        self.assertEqual(rep["fans"]["supported"], ["cpu", "gpu1"])
+        self.assertEqual(
+            rep["thermal"]["available_power_modes"],
+            ["eco", "quiet", "balanced", "extreme", "turbo"],
+        )
+        self.assertFalse(rep["lighting"]["ec_lightbar"])
+        self.assertEqual(rep["lighting"]["lightbar_type"], 255)
+
+        # WMI battery_charge_limit rejects unsupported intermediate thresholds
+        with self.assertRaises(ValueError):
+            be.set_setting("battery_charge_limit", 65)
+        self.assertEqual((wmi / "battery_charge_limit").read_text().strip(), "100")
+
+        be.set_setting("battery_charge_limit", 80)
+        self.assertEqual((wmi / "battery_charge_limit").read_text().strip(), "80")
+
+        # Unknown model with SMBIOS Type 172 record 0x10 0xFF (no lightbar) also suppresses false positive
+        _create_dmi(self.sys, "Predator Unknown-99")
+        (wmi / "smbios_type172").write_text(
+            "ac3c1c000259" + "01ff00" + "10ff00" + "\n"
+        )
+        rep_unknown = be.analyze_hardware()
+        self.assertFalse(rep_unknown["lighting"]["ec_lightbar"])
+
+    def test_serial_and_snid_detection_and_permission_denied(self) -> None:
+        _create_dmi(self.sys, "Predator PHN16-71")
+        dmi = self.sys / "class/dmi/id"
+        serial_file = dmi / "product_serial"
+        serial_file.write_text("NHQNHAA001342002033400\n")
+
+        be = PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev))
+        rep = be.analyze_hardware()
+        self.assertEqual(rep["identity"]["serial_number"], "NHQNHAA001342002033400")
+        self.assertEqual(rep["identity"]["snid"], "34200051534")
+
+        st = be.get_status()
+        self.assertEqual(st.serial_number, "NHQNHAA001342002033400")
+        self.assertEqual(st.snid, "34200051534")
+        self.assertEqual(st.to_dict()["serial_number"], "NHQNHAA001342002033400")
+        self.assertEqual(st.to_dict()["snid"], "34200051534")
+
+        # Simulate root-only /sys/class/dmi/id/product_serial (chmod 0000 when non-root)
+        import os
+
+        if os.geteuid() != 0:
+            serial_file.chmod(0o000)
+            try:
+                rep_perm = be.analyze_hardware()
+                self.assertIsNone(rep_perm["identity"]["serial_number"])
+                self.assertIsNone(rep_perm["identity"]["snid"])
+                st_perm = be.get_status()
+                self.assertIsNone(st_perm.serial_number)
+                self.assertIsNone(st_perm.snid)
+            finally:
+                serial_file.chmod(0o644)
+
 
 if __name__ == "__main__":
     unittest.main()

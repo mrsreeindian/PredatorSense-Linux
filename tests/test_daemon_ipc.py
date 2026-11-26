@@ -16,9 +16,15 @@ from pathlib import Path
 from predatorsense.client import BackendClient
 from predatorsense.daemon import (
     DBUS_INTROSPECTION_XML,
+    POLKIT_FLAG_ALLOW_USER_INTERACTION,
+    POLKIT_TIMEOUT_INTERACTIVE_MS,
+    POLKIT_TIMEOUT_NONINTERACTIVE_MS,
     DaemonDispatcher,
     PredatorSenseDaemon,
+    _build_polkit_check_args,
+    _check_polkit_async,
     _extract_dbus_params,
+    _parse_polkit_reply,
     handle_socket_line,
 )
 from predatorsense.protocol import WMI_GUID, PredatorSenseBackend
@@ -170,6 +176,104 @@ class DaemonIpcAndStressTests(unittest.TestCase):
         )
         p = _extract_dbus_params("SetSingleFan", GLib.Variant("(ssi)", ("gpu2", "custom", 88)))
         self.assertEqual(p, {"fan_name": "gpu2", "mode": "custom", "pct": 88})
+
+    def test_polkit_variant_signature_reply_and_async(self) -> None:
+        from gi.repository import GLib
+
+        args, reply_type, timeout_ms = _build_polkit_check_args(
+            GLib, ":1.42", "org.predatorsense.Daemon.control", allow_interaction=True
+        )
+        self.assertEqual(args.get_type_string(), "((sa{sv})sa{ss}us)")
+        self.assertEqual(reply_type.dup_string(), "((bba{ss}))")
+        self.assertEqual(timeout_ms, POLKIT_TIMEOUT_INTERACTIVE_MS)
+        subject, action_id, details, flags, cancel_id = args.unpack()
+        self.assertEqual(subject, ("system-bus-name", {"name": ":1.42"}))
+        self.assertEqual(action_id, "org.predatorsense.Daemon.control")
+        self.assertEqual(details, {})
+        self.assertEqual(flags, POLKIT_FLAG_ALLOW_USER_INTERACTION)
+        self.assertEqual(cancel_id, "")
+
+        _, _, ni_timeout = _build_polkit_check_args(
+            GLib, ":1.42", "org.predatorsense.Daemon.settings", allow_interaction=False
+        )
+        self.assertEqual(ni_timeout, POLKIT_TIMEOUT_NONINTERACTIVE_MS)
+        self.assertEqual(_parse_polkit_reply(GLib.Variant("((bba{ss}))", ((True, False, {}),))), (True, False))
+        self.assertEqual(_parse_polkit_reply(GLib.Variant("(bba{ss})", (False, True, {}))), (False, True))
+
+        class _FakeConn:
+            def __init__(self, reply: object = None, err: Exception | None = None) -> None:
+                self.reply = reply
+                self.err = err
+                self.calls = 0
+
+            def call(self, _bus, _path, _iface, _method, _args, _rtype, _flags, _timeout, _cancellable, cb) -> None:
+                self.calls += 1
+                cb(self, object())
+
+            def call_finish(self, _async_res: object) -> object:
+                if self.err is not None:
+                    raise self.err
+                return self.reply
+
+        read_results: list[tuple[bool, bool]] = []
+        read_conn = _FakeConn()
+        _check_polkit_async(read_conn, ":1.42", "org.predatorsense.Daemon.read", lambda a, c: read_results.append((a, c)))
+        self.assertEqual(read_results, [(True, False)])
+        self.assertEqual(read_conn.calls, 0)
+
+        allow_results: list[tuple[bool, bool]] = []
+        allow_conn = _FakeConn(reply=GLib.Variant("((bba{ss}))", ((True, False, {}),)))
+        _check_polkit_async(allow_conn, ":1.42", "org.predatorsense.Daemon.control", lambda a, c: allow_results.append((a, c)))
+        self.assertEqual(allow_results, [(True, False)])
+        self.assertEqual(allow_conn.calls, 1)
+
+        chal_results: list[tuple[bool, bool]] = []
+        chal_conn = _FakeConn(reply=GLib.Variant("((bba{ss}))", ((False, True, {}),)))
+        _check_polkit_async(chal_conn, ":1.42", "org.predatorsense.Daemon.control", lambda a, c: chal_results.append((a, c)))
+        self.assertEqual(chal_results, [(False, True)])
+
+        err_results: list[tuple[bool, bool]] = []
+        err_conn = _FakeConn(err=RuntimeError("polkitd down"))
+        _check_polkit_async(err_conn, ":1.42", "org.predatorsense.Daemon.control", lambda a, c: err_results.append((a, c)))
+        self.assertEqual(err_results, [(False, False)])
+
+    def test_dispatcher_missing_required_keys_and_client_dbus_flags(self) -> None:
+        from unittest.mock import patch
+        from gi.repository import Gio, GLib
+
+        disp = DaemonDispatcher(PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev)))
+        for payload in (
+            '{"method":"SetKbdBrightness","params":{}}',
+            '{"method":"SetRgbEffect","params":{}}',
+            '{"method":"SetLightbar","params":{}}',
+        ):
+            resp = json.loads(handle_socket_line(disp, payload.encode("utf-8")).decode("utf-8"))
+            self.assertFalse(resp["ok"])
+            self.assertEqual(resp["error"]["code"], "ValueError")
+
+        recorded: list[tuple[str, int, int]] = []
+
+        class _FakeBus:
+            def call_sync(self, _bus, _path, _iface, method, _variant, _rtype, flags, timeout_ms, _cancellable):
+                recorded.append((method, int(flags), timeout_ms))
+                if method == "SetTurboLed":
+                    raise GLib.Error("GDBus.Error:org.freedesktop.PolicyKit1.Error.NotAuthorized: denied")
+                return GLib.Variant("(s)", (json.dumps({"ok": True}),))
+
+        client = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), timeout_s=3.0)
+        with patch.object(Gio, "bus_get_sync", return_value=_FakeBus()):
+            client._call_dbus("GetStatus", {})
+            client._call_dbus("SetPowerMode", {"mode": "turbo"})
+            with self.assertRaises(PermissionError):
+                client._call_dbus("SetTurboLed", {"enabled": True})
+
+        expected_interactive = int(
+            getattr(Gio.DBusCallFlags, "ALLOW_INTERACTIVE_AUTHORIZATION", Gio.DBusCallFlags.NONE)
+        )
+        self.assertEqual(recorded[0], ("GetStatus", int(Gio.DBusCallFlags.NONE), 3000))
+        self.assertEqual(recorded[1][0], "SetPowerMode")
+        self.assertEqual(recorded[1][1], expected_interactive)
+        self.assertGreaterEqual(recorded[1][2], 125000)
 
     def test_subprocess_sigterm_exits_promptly_and_cleans_socket(self) -> None:
         sock2 = str(self.root / "subproc.sock")

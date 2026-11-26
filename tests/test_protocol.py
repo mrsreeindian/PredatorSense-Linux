@@ -10,6 +10,7 @@ from predatorsense.cli import main as cli_main
 from predatorsense.protocol import (
     WMI_GUID,
     PredatorSenseBackend,
+    compute_snid,
     encode_effect_payload,
     encode_fan_behavior,
     encode_fan_speed,
@@ -57,6 +58,15 @@ class ProtocolTests(unittest.TestCase):
     def test_parse_hex_color(self) -> None:
         self.assertEqual(parse_hex_color("#00C8FF"), (0, 200, 255))
         self.assertEqual(parse_hex_color("ff1020"), (255, 16, 32))
+
+    def test_compute_snid(self) -> None:
+        # 0x00203 == 515 -> zero-padded to 000515, '4' -> 4, 'A' -> 10
+        self.assertEqual(compute_snid("NHQNHAA001342002033400"), "34200051534")
+        self.assertEqual(compute_snid("NHQNHAA001342002033A00"), "342000515310")
+        self.assertIsNone(compute_snid(None))
+        self.assertIsNone(compute_snid("SHORT123"))
+        self.assertIsNone(compute_snid("NHQNHAA001342ZZZZZ3400"))
+        self.assertIsNone(compute_snid("NHQNHAA001342002033-00"))
 
 
 class MockSysfsBackendTests(unittest.TestCase):

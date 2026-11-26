@@ -1,0 +1,8 @@
+PACKAGE_NAME="predator-sense"
+PACKAGE_VERSION="#MODULE_VERSION#"
+BUILT_MODULE_NAME[0]="predator_sense"
+BUILT_MODULE_LOCATION[0]="kernel"
+DEST_MODULE_LOCATION[0]="/updates/dkms"
+AUTOINSTALL="yes"
+MAKE[0]="make -C kernel KVER=$kernelver"
+CLEAN="make -C kernel KVER=$kernelver clean"

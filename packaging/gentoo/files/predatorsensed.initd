@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+
+name="predatorsensed"
+description="PredatorSense Linux Hardware Control Daemon"
+command="/usr/bin/predatorsensed"
+command_background=true
+pidfile="/run/predatorsensed.pid"
+
+depend() {
+	need dbus
+	after modules
+	before power-profiles-daemon
+}

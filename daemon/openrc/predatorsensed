@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Copyright 2026 PredatorSense Linux Contributors
+# Distributed under the terms of the GNU General Public License v2
+
+name="predatorsensed"
+description="PredatorSense Linux Hardware Control Daemon"
+command="/usr/bin/predatorsensed"
+command_background=true
+pidfile="/run/predatorsensed.pid"
+output_log="/var/log/predatorsensed.log"
+error_log="/var/log/predatorsensed.log"
+
+depend() {
+    need dbus
+    after modules
+    before power-profiles-daemon
+}

@@ -25,9 +25,11 @@ from .models import (
     decode_operating_mode_mask,
     decode_sysinfo_fan_mask,
     detect_series_from_name,
+    parse_smbios_type172,
     resolve_model_profile,
 )
 from .usb_hid import (
+    PERKEY_MATRIX_BYTES,
     USB_RGB_EFFECTS,
     AcerUsbController,
     DarfonUsbController,
@@ -35,8 +37,13 @@ from .usb_hid import (
     HidTransport,
     KeyboardHidMiscController,
     SunrexUsbKeyboard,
+    build_perkey_matrix,
+    build_perkey_solid_matrix,
     discover_hidraw_devices,
     make_usb_rgb_controller,
+    map_4zone_to_grid,
+    map_4zone_to_n,
+    map_auxiliary_colors,
 )
 
 WMI_GUID = "7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56"
@@ -102,6 +109,14 @@ _SETTING_ATTR_MAP: Dict[str, Tuple[str, ...]] = {
     "usb_charging": ("usb_charging", "usb_off_charging"),
     "gpu_mode": ("gpu_mode",),
     "battery_charge_limit": ("battery_charge_limit", "battery_health_limit"),
+}
+
+_SETTING_ALIASES: Dict[str, str] = {
+    "backlight_30s": "kbd_timeout_30s",
+    "kbd_30s_timeout": "kbd_timeout_30s",
+    "usb_off_charging": "usb_charging",
+    "boot_sound": "boot_sound_logo",
+    "battery_health_limit": "battery_charge_limit",
 }
 
 
@@ -219,6 +234,29 @@ def normalize_power_mode(mode: str, available: Optional[Sequence[str]] = None) -
     return POWER_MODE_ALIASES.get(m, m)
 
 
+def compute_snid(serial: Optional[str]) -> Optional[str]:
+    """Derive Acer SNID from SMBIOS Type 1 serial number (matches SerialNumberDetectionTool.exe TransferSNID)."""
+    if not serial:
+        return None
+    s = serial.strip()
+    if len(s) < 20:
+        return None
+    hex_part = s[13:18]
+    if not all(ch in "0123456789abcdefABCDEF" for ch in hex_part):
+        return None
+    part0 = s[10:13]
+    part1 = f"{int(hex_part, 16):06d}"
+    part2 = s[18:19]
+    c = s[19].upper()
+    if "0" <= c <= "9":
+        part3 = str(ord(c) - 48)
+    elif "A" <= c <= "Z":
+        part3 = str(ord(c) - 65 + 10)
+    else:
+        return None
+    return f"{part0}{part1}{part2}{part3}"
+
+
 @dataclass
 class SystemStatus:
     """Live hardware telemetry & control state (real readings only, None when unavailable)."""
@@ -249,6 +287,8 @@ class SystemStatus:
     battery: Optional[Dict[str, Any]] = None
     settings: Optional[Dict[str, Any]] = None
     transport: str = "direct"
+    serial_number: Optional[str] = None
+    snid: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -382,6 +422,7 @@ class PredatorSenseBackend:
 
     def read_dmi_identity(self) -> Dict[str, Optional[str]]:
         dmi = self.sysfs_root / "class/dmi/id"
+        serial = self._read_str(dmi / "product_serial") or None
         return {
             "sys_vendor": self._read_str(dmi / "sys_vendor"),
             "product_name": self._read_str(dmi / "product_name"),
@@ -389,6 +430,8 @@ class PredatorSenseBackend:
             "product_sku": self._read_str(dmi / "product_sku"),
             "board_name": self._read_str(dmi / "board_name"),
             "bios_version": self._read_str(dmi / "bios_version"),
+            "serial_number": serial,
+            "snid": compute_snid(serial),
         }
 
     def read_smbios_type172(self, wmi_dir: Optional[Path] = None) -> Dict[str, Any]:
@@ -397,16 +440,22 @@ class PredatorSenseBackend:
             raw_attr = self._read_str(wmi_dir / "smbios_type172")
             if raw_attr:
                 hex_clean = raw_attr.replace(" ", "").replace("\n", "")
-                return {"present": True, "raw_hex": hex_clean, "length": len(hex_clean) // 2}
+                decoded = parse_smbios_type172(hex_clean)
+                return {"present": True, "raw_hex": hex_clean, "length": len(hex_clean) // 2, "decoded": decoded}
         dmi_raw = self.sysfs_root / "firmware/dmi/entries/172-0/raw"
         if dmi_raw.exists():
             try:
                 data = dmi_raw.read_bytes()
-                return {"present": True, "raw_hex": data.hex(), "length": len(data)}
+                return {
+                    "present": True,
+                    "raw_hex": data.hex(),
+                    "length": len(data),
+                    "decoded": parse_smbios_type172(data),
+                }
             except OSError:
                 # Present on system, unreadable without root
-                return {"present": True, "raw_hex": None, "length": 0}
-        return {"present": False, "raw_hex": None, "length": 0}
+                return {"present": True, "raw_hex": None, "length": 0, "decoded": {}}
+        return {"present": False, "raw_hex": None, "length": 0, "decoded": {}}
 
     def discover_gpus(self, profile: Optional[ModelProfile] = None) -> List[Dict[str, Any]]:
         """Inspect /sys/class/drm/card* for iGPU/dGPU PCI IDs & RTD3 power/runtime_status."""
@@ -531,17 +580,43 @@ class PredatorSenseBackend:
 
     # ---- Full Hardware Analyzer ----
 
+    def _read_wmi_capabilities(self, wmi_dir: Optional[Path]) -> Dict[str, str]:
+        caps: Dict[str, str] = {}
+        if wmi_dir is None:
+            return caps
+        raw = self._read_str(wmi_dir / "wmi_capabilities")
+        if not raw:
+            return caps
+        for line in raw.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                caps[k.strip()] = v.strip()
+        return caps
+
+    def _parse_int_str(self, raw: Optional[str]) -> Optional[int]:
+        if raw is None:
+            return None
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            return int(s, 0) if s.startswith(("0x", "0X")) else int(s)
+        except ValueError:
+            return None
+
     def _probe_fans(self, wmi_dir: Optional[Path], hwmon_dir: Optional[Path], profile: Optional[ModelProfile]) -> Tuple[List[str], Optional[int]]:
         # 1. Explicit kernel sysfs attribute `available_fans`
         if wmi_dir is not None:
+            caps = self._read_wmi_capabilities(wmi_dir)
+            mask_val = self._read_int(wmi_dir / "fan_support_mask")
+            if mask_val is None:
+                mask_val = self._parse_int_str(caps.get("sysinfo_fan_mask"))
             avail_raw = self._read_str(wmi_dir / "available_fans")
             if avail_raw:
                 parsed = [f.lower() for f in avail_raw.split() if f.lower() in FAN_NAMES]
                 if parsed:
-                    mask_val = self._read_int(wmi_dir / "fan_support_mask")
                     return parsed, mask_val
 
-            mask_val = self._read_int(wmi_dir / "fan_support_mask")
             if mask_val is not None:
                 topo = decode_sysinfo_fan_mask(mask_val)
                 if topo.supported_fans():
@@ -584,6 +659,9 @@ class PredatorSenseBackend:
             avail = [x.lower() for x in raw.split() if x]
             if not avail:
                 cap_mask = self._read_int(wmi_dir / "operating_mode_mask")
+                if cap_mask is None:
+                    caps = self._read_wmi_capabilities(wmi_dir)
+                    cap_mask = self._parse_int_str(caps.get("supported_profiles_mask"))
                 if cap_mask is not None:
                     avail = decode_operating_mode_mask(cap_mask)
 
@@ -635,32 +713,70 @@ class PredatorSenseBackend:
         supported_fans, fan_mask = self._probe_fans(wmi_dir, hwmon_dir, profile)
         scheme, avail_modes, mode_labels, has_turbo = self._probe_power_modes(wmi_dir, pp_dir, profile, series)
 
-        # Lighting capability resolution: combine live sysfs/HID with static model info
+        # Lighting capability resolution: combine live sysfs/HID with static model info and SMBIOS Type 172
+        decoded_172 = smbios172.get("decoded") if isinstance(smbios172.get("decoded"), dict) else {}
         ec_4zone = bool(
             wmi_dir is not None and ((wmi_dir / "kbd_rgb_effect").exists() or (wmi_dir / "kbd_rgb_zones").exists())
         )
-        ec_lightbar = bool(
-            wmi_dir is not None
-            and any((wmi_dir / a).exists() for a in ("lightbar_effect", "lightbar_color", "lightbar_behavior", "lightbar_zones"))
-        )
-        if not ec_lightbar and profile is not None and profile.has_lightbar and profile.lightbar_type == 1:
-            ec_lightbar = wmi_dir is not None
+        has_lightbar_zones = bool(wmi_dir is not None and (wmi_dir / "lightbar_zones").exists())
+        if profile is not None:
+            ec_lightbar = bool(
+                wmi_dir is not None and ((profile.has_lightbar and profile.lightbar_type == 1) or has_lightbar_zones)
+            )
+        else:
+            ec_lightbar = bool(
+                wmi_dir is not None
+                and any((wmi_dir / a).exists() for a in ("lightbar_effect", "lightbar_color", "lightbar_behavior", "lightbar_zones"))
+            )
+            if ec_lightbar and decoded_172.get("lightbar_type") == 0xFF and not has_lightbar_zones:
+                ec_lightbar = False
 
         has_sunrex_perkey = any(d.vid == 0x05AF for d in usb_hid)
+        has_usb_kbd = any("keyboard" in d.roles or "global" in d.roles for d in usb_hid)
         has_usb_lightbar = any(
             d.vid in (0x04F2, 0x0D62) and any("lightbar" in r or "ring" in r or "logo" in r for r in d.roles)
             for d in usb_hid
         )
-        if has_sunrex_perkey:
+        raw_172_kbd = decoded_172.get("keyboard_led_type")
+        perkey_rgb = bool(
+            has_sunrex_perkey
+            or (profile is not None and profile.keyboard_led_type == 0)
+            or raw_172_kbd == 0
+        )
+        profile_kbd = profile.keyboard_led_type if profile is not None else (
+            raw_172_kbd if isinstance(raw_172_kbd, int) and raw_172_kbd in (0, 1, 3, 4) else None
+        )
+        has_rgb_backing = bool(ec_4zone or has_usb_kbd or wmi_dir is None)
+
+        if perkey_rgb:
             kbd_led_type = 0
-        elif profile is not None:
-            kbd_led_type = profile.keyboard_led_type
-        elif ec_4zone:
+            keyboard_mode = "per_key"
+            zone_count = 0
+        elif ec_4zone or (has_rgb_backing and profile_kbd == 4):
             kbd_led_type = 4
-        elif led_dir is not None:
+            keyboard_mode = "4zone"
+            zone_count = 4
+        elif has_rgb_backing and profile_kbd == 3:
+            kbd_led_type = 3
+            keyboard_mode = "3zone"
+            zone_count = 3
+        elif led_dir is not None or profile_kbd == 1:
             kbd_led_type = 1
+            keyboard_mode = "mono"
+            zone_count = 1
         else:
-            kbd_led_type = 4 if wmi_dir is not None else 1
+            kbd_led_type = 1
+            keyboard_mode = "none"
+            zone_count = 0
+
+        if profile is not None and keyboard_mode in ("per_key", "4zone", "3zone"):
+            color_control = profile.color_control
+        elif isinstance(decoded_172.get("color_control"), int) and keyboard_mode in ("per_key", "4zone", "3zone"):
+            color_control = int(decoded_172["color_control"])
+        elif ec_4zone or has_usb_kbd or perkey_rgb:
+            color_control = 2
+        else:
+            color_control = 1 if (led_dir is not None or keyboard_mode == "mono") else 0
 
         if ec_lightbar:
             lb_type = 1
@@ -668,8 +784,27 @@ class PredatorSenseBackend:
             lb_type = 2
         elif profile is not None:
             lb_type = profile.lightbar_type
+        elif isinstance(decoded_172.get("lightbar_type"), int):
+            lb_type = int(decoded_172["lightbar_type"])
         else:
             lb_type = 255
+
+        if has_usb_kbd:
+            supported_effects = list(USB_RGB_EFFECTS.keys())
+        elif ec_4zone and keyboard_mode in ("4zone", "3zone"):
+            supported_effects = ["off", *RGB_MODES.keys()]
+        else:
+            supported_effects = []
+
+        has_lightbar = bool(ec_lightbar or has_usb_lightbar)
+        lightbar_transport = "ec_wmi" if ec_lightbar else ("usb_hid" if has_usb_lightbar else None)
+        if has_usb_lightbar:
+            supported_lb_effects = list(USB_RGB_EFFECTS.keys())
+        elif ec_lightbar:
+            supported_lb_effects = ["off", *RGB_MODES.keys()]
+        else:
+            supported_lb_effects = []
+        kbd_max_bright = (self._read_int(led_dir / "max_brightness") or 100) if led_dir is not None else 100
 
         # Permissions summary (strictly factual, no faking)
         wmi_writable = self._is_writable(wmi_dir / "power_mode") if wmi_dir else False
@@ -686,27 +821,146 @@ class PredatorSenseBackend:
                 choices_p = self.sysfs_root / "firmware/acpi/platform_profile_choices"
             pp_choices = [x for x in (self._read_str(choices_p) or "").split() if x]
 
-        # Misc settings supported by current hardware/kernel
+        # Misc settings & structured utility descriptors supported by current hardware/kernel
+        wmi_caps = self._read_wmi_capabilities(wmi_dir)
+        dgpu_mode_cap = self._parse_int_str(wmi_caps.get("dgpu_mode_cap"))
         bat_info = self.read_battery_status()
-        has_bat_thresh = bool(
-            (wmi_dir and (wmi_dir / "battery_charge_limit").exists())
-            or (bat_info.get("path") and Path(str(bat_info["path"]) + "/charge_control_end_threshold").exists())
+        wmi_bat_path = self._resolve_attr((wmi_dir,), _SETTING_ATTR_MAP["battery_charge_limit"])
+        sysfs_bat_path = (
+            Path(str(bat_info["path"])) / "charge_control_end_threshold"
+            if bat_info.get("path") and Path(str(bat_info["path"]) + "/charge_control_end_threshold").exists()
+            else None
         )
-        perkey_usb = any(d.vid == 0x05AF for d in usb_hid)
+        has_bat_thresh = bool(wmi_bat_path is not None or sysfs_bat_path is not None)
+        perkey_usb_devs = [d for d in usb_hid if d.vid == 0x05AF]
+        perkey_usb = bool(perkey_usb_devs)
+
+        turbo_attr = wmi_dir / "turbo_led" if (wmi_dir and (wmi_dir / "turbo_led").exists()) else None
+        lcd_attr = self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["lcd_overdrive"])
+        win_attr = self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["win_key_lock"])
+        timeout_attr = self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["kbd_timeout_30s"])
+        boot_attr = self._resolve_attr((wmi_dir,), _SETTING_ATTR_MAP["boot_sound_logo"])
+        usb_chg_attr = self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["usb_charging"])
+        gpu_mode_attr = self._resolve_attr((wmi_dir,), _SETTING_ATTR_MAP["gpu_mode"])
+
         settings_caps = {
-            "turbo_led": bool(wmi_dir and (wmi_dir / "turbo_led").exists()),
-            "lcd_overdrive": bool(self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["lcd_overdrive"])),
-            "win_key_lock": bool(
-                self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["win_key_lock"]) or perkey_usb
-            ),
-            "kbd_timeout_30s": bool(
-                self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["kbd_timeout_30s"]) or perkey_usb
-            ),
-            "boot_sound_logo": bool(self._resolve_attr((wmi_dir,), _SETTING_ATTR_MAP["boot_sound_logo"])),
-            "usb_charging": bool(self._resolve_attr((wmi_dir, apge_act), _SETTING_ATTR_MAP["usb_charging"])),
-            "gpu_mode": bool(self._resolve_attr((wmi_dir,), _SETTING_ATTR_MAP["gpu_mode"])),
+            "turbo_led": bool(turbo_attr is not None),
+            "lcd_overdrive": bool(lcd_attr is not None),
+            "win_key_lock": bool(win_attr is not None or perkey_usb),
+            "kbd_timeout_30s": bool(timeout_attr is not None or perkey_usb),
+            "boot_sound_logo": bool(boot_attr is not None),
+            "usb_charging": bool(usb_chg_attr is not None),
+            "gpu_mode": bool(gpu_mode_attr is not None),
             "battery_charge_limit": has_bat_thresh,
         }
+
+        all_gpu_opts = [
+            {"value": 0, "label": "Optimus (Dynamic Hybrid)"},
+            {"value": 1, "label": "MSHybrid"},
+            {"value": 2, "label": "Discrete GPU Only"},
+        ]
+        if dgpu_mode_cap and (dgpu_mode_cap & 0x7):
+            gpu_opts = [opt for opt in all_gpu_opts if dgpu_mode_cap & (1 << int(opt["value"]))]
+        else:
+            gpu_opts = all_gpu_opts
+
+        utilities: Dict[str, Dict[str, Any]] = {
+            "battery_charge_limit": {
+                "key": "battery_charge_limit",
+                "supported": has_bat_thresh,
+                "kind": "bool_threshold",
+                "label": "80% Battery Charge Limit",
+                "description": "Cap maximum battery charge at 80% to preserve cell health",
+                "source": "wmi" if wmi_bat_path is not None else ("power_supply" if sysfs_bat_path is not None else None),
+                "writable": self._is_writable(wmi_bat_path or sysfs_bat_path),
+                "options": [{"value": 100, "label": "Off (100%)"}, {"value": 80, "label": "80% Limit"}],
+                "min": 80 if wmi_bat_path is not None else 50,
+                "max": 100,
+                "aliases": ["battery_health_limit"],
+            },
+            "lcd_overdrive": {
+                "key": "lcd_overdrive",
+                "supported": settings_caps["lcd_overdrive"],
+                "kind": "bool",
+                "label": "LCD Overdrive",
+                "description": "Reduce panel pixel response time for high-refresh displays",
+                "source": "wmi" if (wmi_dir and lcd_attr and lcd_attr.parent == wmi_dir) else ("apge_action" if lcd_attr else None),
+                "writable": self._is_writable(lcd_attr),
+                "aliases": [],
+            },
+            "kbd_timeout_30s": {
+                "key": "kbd_timeout_30s",
+                "supported": settings_caps["kbd_timeout_30s"],
+                "kind": "bool",
+                "label": "30s Backlight Timeout",
+                "description": "Automatically turn off keyboard backlight after 30s idle",
+                "source": "wmi" if timeout_attr is not None else ("usb_hid" if perkey_usb else None),
+                "writable": self._is_writable(timeout_attr) if timeout_attr is not None else any(d.writable for d in perkey_usb_devs),
+                "aliases": ["backlight_30s", "kbd_30s_timeout"],
+            },
+            "win_key_lock": {
+                "key": "win_key_lock",
+                "supported": settings_caps["win_key_lock"],
+                "kind": "bool",
+                "label": "Win / Menu Key Lock",
+                "description": "Disable Windows/Super key to prevent accidental focus loss",
+                "source": "wmi" if win_attr is not None else ("usb_hid" if perkey_usb else None),
+                "writable": self._is_writable(win_attr) if win_attr is not None else any(d.writable for d in perkey_usb_devs),
+                "aliases": [],
+            },
+            "boot_sound_logo": {
+                "key": "boot_sound_logo",
+                "supported": settings_caps["boot_sound_logo"],
+                "kind": "enum",
+                "label": "Boot Sound & Custom Logo",
+                "description": "Configure startup audio cue and custom boot animation",
+                "source": "wmi" if boot_attr is not None else None,
+                "writable": self._is_writable(boot_attr),
+                "options": [
+                    {"value": 0, "label": "Off"},
+                    {"value": 1, "label": "Boot Sound + Logo"},
+                    {"value": 2, "label": "Mode 2 (Custom)"},
+                    {"value": 3, "label": "Mode 3 (Custom)"},
+                ],
+                "min": 0,
+                "max": 3,
+                "aliases": ["boot_sound"],
+            },
+            "usb_charging": {
+                "key": "usb_charging",
+                "supported": settings_caps["usb_charging"],
+                "kind": "bool",
+                "label": "USB Power-Off Charging",
+                "description": "Supply power to USB charging port while powered off",
+                "source": "wmi" if usb_chg_attr is not None else None,
+                "writable": self._is_writable(usb_chg_attr),
+                "aliases": ["usb_off_charging"],
+            },
+            "turbo_led": {
+                "key": "turbo_led",
+                "supported": settings_caps["turbo_led"],
+                "kind": "bool",
+                "label": "Turbo Key LED",
+                "description": "Illuminate dedicated Turbo / Mode hotkey indicator",
+                "source": "wmi" if turbo_attr is not None else None,
+                "writable": self._is_writable(turbo_attr),
+                "aliases": [],
+            },
+            "gpu_mode": {
+                "key": "gpu_mode",
+                "supported": settings_caps["gpu_mode"],
+                "kind": "enum",
+                "label": "Graphics Mode (GPU MUX)",
+                "description": "Select display routing mode between integrated and discrete GPU",
+                "source": "wmi" if gpu_mode_attr is not None else None,
+                "writable": self._is_writable(gpu_mode_attr),
+                "options": gpu_opts,
+                "dgpu_mode_cap": dgpu_mode_cap,
+                "aliases": [],
+            },
+        }
+
+        gpu_oc_supported = any(bool(g.get("oc_offsets_mhz")) for g in gpus)
 
         return {
             "identity": {
@@ -749,12 +1003,34 @@ class PredatorSenseBackend:
                 "ec_4zone": ec_4zone,
                 "ec_lightbar": ec_lightbar,
                 "leds_kbd_backlight": str(led_dir) if led_dir else None,
+                "kbd_max_brightness": kbd_max_bright,
                 "keyboard_led_type": kbd_led_type,
+                "keyboard_mode": keyboard_mode,
+                "color_control": color_control,
+                "zone_count": zone_count,
+                "perkey_rgb": perkey_rgb,
+                "perkey_hid_ready": has_sunrex_perkey,
+                "perkey_layouts": ["matrix", "O"] if perkey_rgb else [],
+                "perkey_matrix_bytes": PERKEY_MATRIX_BYTES if perkey_rgb else 0,
+                "supported_effects": supported_effects,
                 "lightbar_type": lb_type,
+                "has_lightbar": has_lightbar,
+                "lightbar_transport": lightbar_transport,
+                "supported_lightbar_effects": supported_lb_effects,
+                "has_magkey": profile.has_magkey if profile else False,
+                "has_dynamic_lighting": profile.has_dynamic_lighting if profile else False,
+                "supports_music_sync": bool(ec_4zone or perkey_rgb or has_usb_kbd or has_lightbar),
+                "supports_per_zone_rgb": bool(keyboard_mode in ("per_key", "4zone", "3zone")),
                 "usb_hid_devices": [d.to_dict() for d in usb_hid],
             },
             "gpus": gpus,
+            "oc": {
+                "gpu_supported": gpu_oc_supported,
+                "cpu_supported": profile.oc_cpu if profile else False,
+                "pl_cpu_supported": profile.pl_cpu if profile else False,
+            },
             "settings": settings_caps,
+            "utilities": utilities,
             "smbios_type172": smbios172,
         }
 
@@ -768,6 +1044,27 @@ class PredatorSenseBackend:
         mode = self._read_str(mode_p) if mode_p else None
         pct = self._read_int(speed_p) if speed_p else None
         return {"rpm": rpm, "mode": mode, "pct": pct}
+
+    def _read_usb_hid_settings(self, settings_state: Dict[str, Any]) -> None:
+        """Populate win_key_lock / kbd_timeout_30s via KeyboardHID if not exposed by WMI sysfs."""
+        need_win = "win_key_lock" not in settings_state
+        need_timeout = "kbd_timeout_30s" not in settings_state
+        if not need_win and not need_timeout:
+            return
+        perkey_devs = [d for d in self.discover_usb_hid() if d.vid == 0x05AF and d.readable and d.writable]
+        if not perkey_devs:
+            return
+        misc = KeyboardHidMiscController(perkey_devs[0].device_path, transport=self.hid_transport)
+        if need_win:
+            try:
+                settings_state["win_key_lock"] = misc.get_win_key_lock()
+            except (OSError, ValueError):
+                pass
+        if need_timeout:
+            try:
+                settings_state["kbd_timeout_30s"] = misc.get_backlight_30s()
+            except (OSError, ValueError):
+                pass
 
     def get_status(self) -> SystemStatus:
         dmi = self.read_dmi_identity()
@@ -794,10 +1091,14 @@ class PredatorSenseBackend:
         kbd_bright = self._read_int(led_dir / "brightness") if led_dir else None
 
         if wmi_dir is None:
-            # No predator_sense WMI bound: still read real platform_profile, hwmon, battery, dGPU status (never fake!)
+            # No predator_sense WMI bound: still read real platform_profile, hwmon, battery, dGPU, USB HID status (never fake!)
             fallback_hwmon = hwmon_dir or self.find_hwmon_dir(None)
             cpu_t = self._read_int(fallback_hwmon / "temp1_input") if fallback_hwmon else None
             _, avail_modes, _, _ = self._probe_power_modes(None, pp_dir, profile, series)
+            fallback_settings: Dict[str, Any] = {}
+            if battery.get("charge_control_end_threshold") is not None:
+                fallback_settings["battery_charge_limit"] = battery["charge_control_end_threshold"]
+            self._read_usb_hid_settings(fallback_settings)
             return SystemStatus(
                 driver_loaded=False,
                 wmi_path=None,
@@ -822,7 +1123,9 @@ class PredatorSenseBackend:
                 fans={},
                 kbd_brightness=kbd_bright,
                 battery=battery,
-                settings={},
+                settings=fallback_settings,
+                serial_number=dmi.get("serial_number"),
+                snid=dmi.get("snid"),
             )
 
         _, avail, _, _ = self._probe_power_modes(wmi_dir, pp_dir, profile, series)
@@ -867,6 +1170,7 @@ class PredatorSenseBackend:
                 )
         if "battery_charge_limit" not in settings_state and battery.get("charge_control_end_threshold") is not None:
             settings_state["battery_charge_limit"] = battery["charge_control_end_threshold"]
+        self._read_usb_hid_settings(settings_state)
 
         return SystemStatus(
             driver_loaded=True,
@@ -893,6 +1197,8 @@ class PredatorSenseBackend:
             kbd_brightness=kbd_bright,
             battery=battery,
             settings=settings_state,
+            serial_number=dmi.get("serial_number"),
+            snid=dmi.get("snid"),
         )
 
     # ---- Control Methods ----
@@ -1059,6 +1365,11 @@ class PredatorSenseBackend:
                     ctrl.set_effect(usb_mode, rgb=rgb, speed=speed, brightness=brightness, direction=d_code)
             return
 
+        if m_low == "off":
+            encode_effect_payload(0, speed, 0, d_code, (0, 0, 0))
+            self._write_wmi("kbd_rgb_effect", f"0 {speed} 0 {d_code} 0 0 0")
+            return
+
         if m_low not in RGB_MODES:
             raise ValueError(f"Unsupported EC RGB mode {mode!r}; expected one of {tuple(RGB_MODES)}")
         m_code = RGB_MODES[m_low]
@@ -1085,6 +1396,13 @@ class PredatorSenseBackend:
         if target.lower() != "ec" and (wmi_dir is None or not (wmi_dir / "kbd_rgb_zones").exists()):
             usb_devs = self._usb_rgb_targets("keyboard")
             if usb_devs:
+                sunrex_devs = [d for d in usb_devs if d.vid == 0x05AF]
+                if sunrex_devs:
+                    grid = map_4zone_to_grid(zones, rows=6, cols=21)
+                    for dev in sunrex_devs:
+                        ctrl = SunrexUsbKeyboard(dev.device_path, transport=self.hid_transport)
+                        ctrl.set_perkey_colors(grid, brightness=brightness, layout="matrix")
+                    return
                 avg_r = sum(z[0] for z in zones) // 4
                 avg_g = sum(z[1] for z in zones) // 4
                 avg_b = sum(z[2] for z in zones) // 4
@@ -1094,12 +1412,50 @@ class PredatorSenseBackend:
         flat = " ".join(f"{r} {g} {b}" for (r, g, b) in zones)
         self._write_wmi("kbd_rgb_zones", f"{brightness} {flat}")
 
-    def set_perkey_rgb(self, matrix_rgb: bytes, layout: str = "matrix") -> int:
+    def set_perkey_rgb(
+        self,
+        matrix_rgb: Optional[bytes] = None,
+        layout: str = "matrix",
+        colors: Optional[Sequence[Tuple[int, int, int]]] = None,
+        fill_rgb: Optional[Tuple[int, int, int]] = None,
+        brightness: int = 100,
+    ) -> int:
         usb_devs = [d for d in self.discover_usb_hid() if d.vid == 0x05AF]
         if not usb_devs:
             raise RuntimeError("No Sunrex (05AF) per-key USB RGB keyboard found on /dev/hidraw*")
         ctrl = SunrexUsbKeyboard(usb_devs[0].device_path, transport=self.hid_transport)
-        return ctrl.send_perkey_frame(matrix_rgb, layout=layout)
+        if colors is not None:
+            return ctrl.set_perkey_colors(colors, brightness=brightness, layout=layout)
+        if fill_rgb is not None:
+            return ctrl.set_all_keys_color(fill_rgb, brightness=brightness, layout=layout)
+        if matrix_rgb is not None:
+            return ctrl.send_perkey_frame(matrix_rgb, layout=layout)
+        raise ValueError("Provide matrix_rgb, colors, or fill_rgb for per-key RGB")
+
+    def _apply_usb_lightbar(
+        self,
+        usb_lb: List[HidDeviceInfo],
+        m_low: str,
+        rgb: Tuple[int, int, int],
+        speed: int,
+        brightness: int,
+        d_code: int,
+        zones: Optional[List[Tuple[int, int, int]]],
+    ) -> None:
+        usb_mode = USB_RGB_EFFECTS.get(m_low)
+        if usb_mode is None:
+            raise ValueError(f"Unsupported USB lightbar mode {m_low!r}")
+        for dev in usb_lb:
+            ctrl = make_usb_rgb_controller(dev, transport=self.hid_transport)
+            if isinstance(ctrl, AcerUsbController):
+                eff_rgb = zones[0] if zones else rgb
+                ctrl.set_effect(usb_mode, rgb=eff_rgb, speed=speed, brightness=brightness, direction=d_code, role="lightbar")
+            elif isinstance(ctrl, DarfonUsbController):
+                if zones and m_low == "static":
+                    ctrl.set_per_led(zones[:2])
+                else:
+                    eff_rgb = zones[0] if zones else rgb
+                    ctrl.set_effect(usb_mode, rgb=eff_rgb, speed=speed, brightness=brightness, direction=d_code)
 
     def set_lightbar(
         self,
@@ -1114,7 +1470,23 @@ class PredatorSenseBackend:
         d_code = DIRECTION_CODES[direction.lower()] if isinstance(direction, str) else int(direction)
         wmi_dir = self.find_wmi_dir()
 
-        # 1. EC\ACPI2 Lightbar via WMI sysfs
+        # 1. USB Lightbar / CoverLogo / InfiniteRing (04F2 / 0D62) when present and not overridden by EC lightbar
+        usb_lb = self._usb_rgb_targets("lightbar")
+        dmi = self.read_dmi_identity()
+        profile = resolve_model_profile(dmi.get("product_name"))
+        prefer_ec_lb = bool(
+            wmi_dir is not None
+            and (
+                (wmi_dir / "lightbar_zones").exists()
+                or (profile is not None and profile.has_lightbar and profile.lightbar_type == 1)
+            )
+        )
+
+        if usb_lb and not prefer_ec_lb:
+            self._apply_usb_lightbar(usb_lb, m_low, rgb, speed, brightness, d_code, zones)
+            return
+
+        # 2. EC\ACPI2 Lightbar via WMI sysfs
         if wmi_dir is not None:
             if m_low == "off" and (wmi_dir / "lightbar_behavior").exists():
                 self._write_wmi("lightbar_behavior", "off")
@@ -1124,7 +1496,14 @@ class PredatorSenseBackend:
                 self._write_wmi("lightbar_zones", f"{brightness} {flat}")
                 return
             if m_low in ("static", "off") and (wmi_dir / "lightbar_color").exists():
-                r, g, b = (0, 0, 0) if m_low == "off" else rgb
+                if m_low == "off":
+                    r, g, b = (0, 0, 0)
+                elif zones:
+                    r = sum(z[0] for z in zones) // len(zones)
+                    g = sum(z[1] for z in zones) // len(zones)
+                    b = sum(z[2] for z in zones) // len(zones)
+                else:
+                    r, g, b = rgb
                 br = 0 if m_low == "off" else brightness
                 if (wmi_dir / "lightbar_behavior").exists() and m_low == "static":
                     self._write_wmi("lightbar_behavior", "on")
@@ -1141,24 +1520,15 @@ class PredatorSenseBackend:
                 )
                 return
 
-        # 2. USB Lightbar / CoverLogo / InfiniteRing (04F2 / 0D62)
-        usb_lb = self._usb_rgb_targets("lightbar")
         if usb_lb:
-            usb_mode = USB_RGB_EFFECTS.get(m_low)
-            if usb_mode is None:
-                raise ValueError(f"Unsupported USB lightbar mode {mode!r}")
-            for dev in usb_lb:
-                ctrl = make_usb_rgb_controller(dev, transport=self.hid_transport)
-                if isinstance(ctrl, AcerUsbController):
-                    ctrl.set_effect(usb_mode, rgb=rgb, speed=speed, brightness=brightness, direction=d_code, role="lightbar")
-                elif isinstance(ctrl, DarfonUsbController):
-                    ctrl.set_effect(usb_mode, rgb=rgb, speed=speed, brightness=brightness, direction=d_code)
+            self._apply_usb_lightbar(usb_lb, m_low, rgb, speed, brightness, d_code, zones)
             return
 
         raise NotImplementedError("No EC\\ACPI2 or USB HID lightbar device detected on this machine")
 
     def set_setting(self, name: str, value: Any) -> None:
-        key = name.strip().lower()
+        raw_key = name.strip().lower()
+        key = _SETTING_ALIASES.get(raw_key, raw_key)
         if key not in _SETTING_ATTR_MAP:
             raise ValueError(f"Unknown setting {name!r}; expected one of {tuple(_SETTING_ATTR_MAP)}")
 
@@ -1175,10 +1545,12 @@ class PredatorSenseBackend:
                 threshold = 80 if value else 100
             else:
                 threshold = int(value)
-                if threshold not in (80, 100) and not (50 <= threshold <= 100):
+                if threshold not in (0, 1, 80, 100) and not (50 <= threshold <= 100):
                     raise ValueError(f"battery_charge_limit must be 80/100 (or 50..100), got {threshold}")
             p = self._resolve_attr((wmi_dir,), _SETTING_ATTR_MAP["battery_charge_limit"])
             if p is not None:
+                if threshold not in (0, 1, 80, 100):
+                    raise ValueError(f"WMI battery_charge_limit only supports 80 (enabled) or 100 (disabled), got {threshold}")
                 p.write_text(f"{threshold}\n")
                 return
             bat = self.read_battery_status()

@@ -18,6 +18,10 @@ from .daemon import DBUS_IFACE, DBUS_NAME, DBUS_PATH, DEFAULT_SOCKET_PATH
 from .protocol import PredatorSenseBackend
 
 
+_READ_METHODS = frozenset({"Ping", "AnalyzeHardware", "GetStatus"})
+_INTERACTIVE_TIMEOUT_MS = 125000
+
+
 class BackendClient:
     """Single client API shared by `cli.py` and `gui.py`."""
 
@@ -89,6 +93,13 @@ class BackendClient:
         g_bus = Gio.BusType.SESSION if self.bus_type == "session" else Gio.BusType.SYSTEM
         conn = Gio.bus_get_sync(g_bus, None)
         variant = self._encode_dbus_variant(GLib, method, params)
+        is_read = method in _READ_METHODS
+        flags = (
+            Gio.DBusCallFlags.NONE
+            if is_read
+            else getattr(Gio.DBusCallFlags, "ALLOW_INTERACTIVE_AUTHORIZATION", Gio.DBusCallFlags.NONE)
+        )
+        timeout_ms = int(self.timeout_s * 1000) if is_read else max(int(self.timeout_s * 1000), _INTERACTIVE_TIMEOUT_MS)
         try:
             res = conn.call_sync(
                 DBUS_NAME,
@@ -97,13 +108,13 @@ class BackendClient:
                 method,
                 variant,
                 GLib.VariantType("(s)"),
-                Gio.DBusCallFlags.NONE,
-                int(self.timeout_s * 1000),
+                flags,
+                timeout_ms,
                 None,
             )
         except GLib.Error as exc:
             msg = str(exc)
-            if "PermissionDenied" in msg or "AccessDenied" in msg:
+            if "PermissionDenied" in msg or "AccessDenied" in msg or "NotAuthorized" in msg:
                 raise PermissionError(msg) from exc
             if "InvalidArgs" in msg:
                 raise ValueError(msg) from exc
@@ -167,18 +178,24 @@ class BackendClient:
             raise RuntimeError(msg)
         return resp["result"]
 
-    def _invoke(self, method: str, params: Optional[Dict[str, Any]], direct_fn: Any) -> Any:
+    def _invoke_with_transport(
+        self, method: str, params: Optional[Dict[str, Any]], direct_fn: Any
+    ) -> Tuple[Any, str]:
         p = params or {}
         if self.prefer_daemon:
             if self._dbus_available():
-                return self._call_dbus(method, p)
-            if os.path.exists(self.socket_path):
+                return self._call_dbus(method, p), "dbus"
+            if self.socket_path and os.path.exists(self.socket_path) and os.access(self.socket_path, os.R_OK | os.W_OK):
                 try:
-                    return self._call_socket(method, p)
-                except (FileNotFoundError, ConnectionRefusedError, PermissionError, TimeoutError):
-                    # Only fall back to direct if daemon socket isn't reachable
+                    return self._call_socket(method, p), "socket"
+                except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
+                    # Fall back to direct if daemon socket isn't reachable
                     pass
-        return direct_fn()
+        return direct_fn(), "direct"
+
+    def _invoke(self, method: str, params: Optional[Dict[str, Any]], direct_fn: Any) -> Any:
+        result, _ = self._invoke_with_transport(method, params, direct_fn)
+        return result
 
     # ---- Public API shared by GUI & CLI ----
 
@@ -205,12 +222,9 @@ class BackendClient:
             st["transport"] = "direct"
             return st
 
-        res = self._invoke("GetStatus", {}, _direct)
+        res, active_transport = self._invoke_with_transport("GetStatus", {}, _direct)
         if "transport" not in res or res["transport"] == "direct":
-            if self._dbus_available():
-                res["transport"] = "dbus"
-            elif self._socket_available():
-                res["transport"] = "socket"
+            res["transport"] = active_transport
         return res
 
     def set_power_mode(self, mode: str) -> Dict[str, Any]:
@@ -308,12 +322,42 @@ class BackendClient:
             lambda: (self._direct.set_rgb_zones(zones, brightness=brightness, target=target), {"ok": True})[1],
         )
 
-    def set_perkey_rgb(self, matrix_rgb: bytes, layout: str = "matrix") -> Dict[str, Any]:
-        params = {"matrix_hex": matrix_rgb.hex(), "layout": layout}
+    def set_perkey_rgb(
+        self,
+        matrix_rgb: Optional[bytes] = None,
+        layout: str = "matrix",
+        colors: Optional[List[Tuple[int, int, int]]] = None,
+        fill_rgb: Optional[Tuple[int, int, int]] = None,
+        clear: bool = False,
+        brightness: int = 100,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"layout": layout, "brightness": int(brightness)}
+        if clear:
+            params["clear"] = True
+        elif colors is not None:
+            params["colors"] = [list(c) for c in colors]
+        elif fill_rgb is not None:
+            params["fill_rgb"] = list(fill_rgb)
+        elif matrix_rgb is not None:
+            params["matrix_hex"] = matrix_rgb.hex()
+        else:
+            raise ValueError("Provide matrix_rgb, colors, fill_rgb, or clear")
+
+        effective_fill = (0, 0, 0) if clear else fill_rgb
+        effective_bright = 0 if clear else int(brightness)
         return self._invoke(
             "SetPerkeyRgb",
             params,
-            lambda: {"ok": True, "chunks": self._direct.set_perkey_rgb(matrix_rgb, layout=layout)},
+            lambda: {
+                "ok": True,
+                "chunks": self._direct.set_perkey_rgb(
+                    matrix_rgb=matrix_rgb,
+                    layout=layout,
+                    colors=colors,
+                    fill_rgb=effective_fill,
+                    brightness=effective_bright,
+                ),
+            },
         )
 
     def set_lightbar(

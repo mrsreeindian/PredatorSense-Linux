@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+### BEGIN INIT INFO
+# Provides:          predatorsensed
+# Required-Start:    $remote_fs dbus
+# Required-Stop:     $remote_fs dbus
+# Should-Start:      kmod
+# X-Start-Before:    power-profiles-daemon
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: PredatorSense Linux Hardware Control Daemon
+# Description:       Privileged D-Bus system daemon for Acer Predator/Nitro/Triton laptops.
+### END INIT INFO
+
+NAME="predatorsensed"
+DAEMON="/usr/bin/predatorsensed"
+PIDFILE="/run/${NAME}.pid"
+
+[ -x "${DAEMON}" ] || exit 0
+
+do_start() {
+    if [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}" 2>/dev/null)" 2>/dev/null; then
+        echo "${NAME} is already running."
+        return 0
+    fi
+    echo "Starting ${NAME}..."
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon --start --background --make-pidfile --pidfile "${PIDFILE}" \
+            --exec "${DAEMON}"
+    else
+        nohup "${DAEMON}" >/var/log/predatorsensed.log 2>&1 &
+        echo $! > "${PIDFILE}"
+    fi
+}
+
+do_stop() {
+    echo "Stopping ${NAME}..."
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "${PIDFILE}"
+    elif [ -f "${PIDFILE}" ]; then
+        kill "$(cat "${PIDFILE}" 2>/dev/null)" 2>/dev/null || true
+    fi
+    rm -f "${PIDFILE}"
+}
+
+do_status() {
+    if [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}" 2>/dev/null)" 2>/dev/null; then
+        echo "${NAME} is running (pid $(cat "${PIDFILE}"))."
+        return 0
+    fi
+    echo "${NAME} is not running."
+    return 3
+}
+
+case "${1:-}" in
+    start)
+        do_start
+        ;;
+    stop)
+        do_stop
+        ;;
+    restart|force-reload)
+        do_stop
+        do_start
+        ;;
+    status)
+        do_status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|force-reload|status}" >&2
+        exit 2
+        ;;
+esac

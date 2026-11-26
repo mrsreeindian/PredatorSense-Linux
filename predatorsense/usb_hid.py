@@ -262,6 +262,134 @@ def _sleep_ms(ms: float, sleep_fn: Callable[[float], None] = time.sleep) -> None
         sleep_fn(ms / 1000.0)
 
 
+PERKEY_MATRIX_BYTES = 512
+PERKEY_SINGLE_BYTES = 64
+PERKEY_MAX_LEDS = PERKEY_MATRIX_BYTES // 3  # 170 RGB triplets
+
+
+def build_perkey_matrix(
+    colors: Sequence[Tuple[int, int, int]],
+    brightness: int = 100,
+    layout: str = "matrix",
+) -> bytes:
+    """Encode a sequence of (R, G, B) key colors into a Sunrex 512B ('matrix') or 64B ('O') frame."""
+    if not (0 <= int(brightness) <= 100):
+        raise ValueError(f"brightness must be 0..100, got {brightness}")
+    lay = layout.upper()
+    if lay not in ("MATRIX", "O"):
+        raise ValueError(f"Unsupported Sunrex per-key layout {layout!r}; expected 'matrix' or 'O'")
+    target_len = PERKEY_SINGLE_BYTES if lay == "O" else PERKEY_MATRIX_BYTES
+    max_leds = target_len // 3
+    scale = int(brightness) / 100.0
+
+    buf = bytearray(target_len)
+    for idx, rgb in enumerate(colors[:max_leds]):
+        r, g, b = _validate_rgb(rgb)
+        off = idx * 3
+        buf[off] = round(r * scale)
+        buf[off + 1] = round(g * scale)
+        buf[off + 2] = round(b * scale)
+    return bytes(buf)
+
+
+def build_perkey_solid_matrix(
+    rgb: Tuple[int, int, int],
+    brightness: int = 100,
+    layout: str = "matrix",
+) -> bytes:
+    """Fill all LED slots in a Sunrex per-key frame with a single scaled RGB color."""
+    r, g, b = _validate_rgb(rgb)
+    lay = layout.upper()
+    if lay not in ("MATRIX", "O"):
+        raise ValueError(f"Unsupported Sunrex per-key layout {layout!r}; expected 'matrix' or 'O'")
+    max_leds = (PERKEY_SINGLE_BYTES if lay == "O" else PERKEY_MATRIX_BYTES) // 3
+    return build_perkey_matrix([(r, g, b)] * max_leds, brightness=brightness, layout=layout)
+
+
+def map_4zone_to_n(
+    zone_colors: Sequence[Tuple[int, int, int]],
+    count: int,
+) -> List[Tuple[int, int, int]]:
+    """Map 4 zone RGB colors to `count` LEDs via smoothstep Hermite interpolation."""
+    if count <= 0:
+        return []
+    if len(zone_colors) != 4:
+        raise ValueError(f"Expected 4 zone colors, got {len(zone_colors)}")
+    zones = [_validate_rgb(c) for c in zone_colors]
+    if count == 1:
+        return [(
+            sum(z[0] for z in zones) // 4,
+            sum(z[1] for z in zones) // 4,
+            sum(z[2] for z in zones) // 4,
+        )]
+    if count == 2:
+        return [
+            ((zones[0][0] + zones[1][0]) // 2, (zones[0][1] + zones[1][1]) // 2, (zones[0][2] + zones[1][2]) // 2),
+            ((zones[2][0] + zones[3][0]) // 2, (zones[2][1] + zones[3][1]) // 2, (zones[2][2] + zones[3][2]) // 2),
+        ]
+    if count == 3:
+        return [
+            zones[0],
+            ((zones[1][0] + zones[2][0]) // 2, (zones[1][1] + zones[2][1]) // 2, (zones[1][2] + zones[2][2]) // 2),
+            zones[3],
+        ]
+    if count == 4:
+        return list(zones)
+
+    out: List[Tuple[int, int, int]] = []
+    for idx in range(count):
+        pos = (idx / (count - 1)) * 3.0
+        lo = min(2, int(pos))
+        frac = pos - lo
+        s = frac * frac * (3.0 - 2.0 * frac)
+        c0 = zones[lo]
+        c1 = zones[lo + 1]
+        out.append((
+            round(c0[0] + (c1[0] - c0[0]) * s),
+            round(c0[1] + (c1[1] - c0[1]) * s),
+            round(c0[2] + (c1[2] - c0[2]) * s),
+        ))
+    return out
+
+
+def map_4zone_to_grid(
+    zone_colors: Sequence[Tuple[int, int, int]],
+    rows: int = 6,
+    cols: int = 21,
+) -> List[Tuple[int, int, int]]:
+    """Expand 4 zone RGB colors across a 2D per-key grid (row-major)."""
+    if rows <= 0 or cols <= 0:
+        return []
+    row_colors = map_4zone_to_n(zone_colors, cols)
+    out: List[Tuple[int, int, int]] = []
+    for _ in range(rows):
+        out.extend(row_colors)
+    return out
+
+
+def map_auxiliary_colors(
+    zone_colors: Sequence[Tuple[int, int, int]],
+    led_count: int = 2,
+    is_beat: bool = False,
+    brightness: int = 100,
+) -> List[Tuple[int, int, int]]:
+    """Map 4 zone RGB colors to auxiliary lightbar/logo LEDs with optional beat boost."""
+    if led_count <= 0:
+        return []
+    if not (0 <= int(brightness) <= 100):
+        raise ValueError(f"brightness must be 0..100, got {brightness}")
+    base = map_4zone_to_n(zone_colors, led_count)
+    scale = int(brightness) / 100.0
+    out: List[Tuple[int, int, int]] = []
+    for r, g, b in base:
+        if is_beat:
+            r = min(255, round(r * 1.25 + 24))
+            g = min(255, round(g * 1.25 + 24))
+            b = min(255, round(b * 1.25 + 24))
+        out.append((round(r * scale), round(g * scale), round(b * scale)))
+    return out
+
+
 # Canonical effect name -> numeric HID mode code shared across USB RGB vendors
 USB_RGB_EFFECTS: Dict[str, int] = {
     "off": 0x00,
@@ -446,6 +574,30 @@ class SunrexUsbKeyboard:
             slice_64 = padded[idx * 64 : (idx + 1) * 64]
             self.transport.write_output(self.device_path, b"\x00" + slice_64)
         return chunks
+
+    def set_perkey_colors(
+        self,
+        colors: Sequence[Tuple[int, int, int]],
+        brightness: int = 100,
+        layout: str = "matrix",
+    ) -> int:
+        """Encode per-key (R, G, B) list with brightness scaling and send frame."""
+        frame = build_perkey_matrix(colors, brightness=brightness, layout=layout)
+        return self.send_perkey_frame(frame, layout=layout)
+
+    def set_all_keys_color(
+        self,
+        rgb: Tuple[int, int, int],
+        brightness: int = 100,
+        layout: str = "matrix",
+    ) -> int:
+        """Fill all per-key LED slots with one RGB color and send frame."""
+        frame = build_perkey_solid_matrix(rgb, brightness=brightness, layout=layout)
+        return self.send_perkey_frame(frame, layout=layout)
+
+    def clear_perkey(self, layout: str = "matrix") -> int:
+        """Clear all per-key LEDs (set to black/off)."""
+        return self.set_all_keys_color((0, 0, 0), brightness=0, layout=layout)
 
 
 class DarfonUsbController:

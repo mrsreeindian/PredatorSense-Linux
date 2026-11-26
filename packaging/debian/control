@@ -1,0 +1,40 @@
+Source: predatorsense-linux
+Section: utils
+Priority: optional
+Maintainer: PredatorSense Linux Contributors <noreply@predatorsense.org>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-dkms,
+ dh-python,
+ pybuild-plugin-pyproject,
+ python3-all,
+ python3-setuptools,
+ python3-wheel
+Standards-Version: 4.6.2
+Homepage: https://github.com/predatorsense-linux/predatorsense-linux
+Rules-Requires-Root: no
+
+Package: predatorsense-linux
+Architecture: all
+Depends:
+ dbus,
+ dkms,
+ hicolor-icon-theme,
+ polkitd | policykit-1,
+ python3-gi,
+ python3-pyside6.qtwidgets | python3-pyside6,
+ udev,
+ ${misc:Depends},
+ ${python3:Depends}
+Recommends:
+ linux-headers-amd64 | linux-headers-generic,
+ pipewire-pulse | pulseaudio-utils,
+ power-profiles-daemon,
+ python3-numpy,
+ python3-pil
+Provides: predator-sense-dkms
+Description: PredatorSense Linux driver, daemon, CLI, hotkey launcher, and GUI
+ Native Linux kernel WMI driver (predator_sense via DKMS), privileged D-Bus
+ system daemon (predatorsensed), CLI (predatorsense), Predator key launcher
+ (predatorsense-hotkey), and PySide6 desktop application (predatorsense-gui)
+ for Acer Predator, Triton, and Nitro laptops.
