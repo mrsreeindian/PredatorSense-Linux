@@ -8,6 +8,7 @@ import colorsys
 from collections import OrderedDict
 import importlib.resources
 import io
+import json
 import math
 import os
 import random
@@ -36,7 +37,19 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -84,10 +97,69 @@ from .usb_hid import USB_RGB_EFFECTS, map_4zone_to_grid, map_4zone_to_n, map_aux
 POLL_INTERVAL_MS = 2000
 
 SERIES_ACCENTS: Dict[str, Dict[str, str]] = {
-    "predator": {"accent": "#0EA5E9", "tint": "#092230", "label": "PREDATOR"},
-    "nitro": {"accent": "#E11D48", "tint": "#2A0912", "label": "NITRO"},
-    "triton": {"accent": "#94A3B8", "tint": "#181C22", "label": "TRITON"},
+    "predator": {"accent": "#00C8EC", "tint": "#004450", "highlight": "#81ECFF", "label": "PREDATOR"},
+    "nitro": {"accent": "#E11D48", "tint": "#2A0912", "highlight": "#FF3399", "label": "NITRO"},
+    "triton": {"accent": "#0ED8CC", "tint": "#003E46", "highlight": "#78EAFF", "label": "TRITON"},
 }
+
+SURFACE_STYLES: Dict[str, Dict[str, str]] = {
+    "true_black": {"label": "True Black (#000000)", "canvas": "#000000", "card": "#04080C", "tile": "#0A1016", "topbar": "#030508"},
+    "obsidian": {"label": "Predator Obsidian (#071924)", "canvas": "#040B11", "card": "#071924", "tile": "#0B2230", "topbar": "#05121B"},
+    "gunmetal": {"label": "Gunmetal (#0C1017)", "canvas": "#090C11", "card": "#0E131B", "tile": "#141B26", "topbar": "#0B0F15"},
+}
+
+ACCENT_PRESETS: List[Tuple[str, Optional[str]]] = [
+    ("Series Default", None),
+    ("Predator Cyan", "#00C8EC"),
+    ("Nitro Crimson", "#E11D48"),
+    ("Triton Teal", "#0ED8CC"),
+    ("Mint Green", "#1EFF96"),
+    ("Cyber Violet", "#A855F7"),
+    ("Amber", "#F59E0B"),
+]
+
+_ANIMATIONS_ENABLED: bool = True
+
+
+def _ui_prefs_path() -> Path:
+    override = os.environ.get("PREDATORSENSE_UI_PREFS")
+    if override:
+        return Path(override)
+    return Path.home() / ".config" / "predatorsense" / "ui_prefs.json"
+
+
+def default_ui_prefs() -> Dict[str, Any]:
+    return {
+        "accent_color": None,
+        "surface_style": "true_black",
+        "animations_enabled": True,
+        "density": "comfortable",
+        "card_orders": {},
+    }
+
+
+def load_ui_prefs() -> Dict[str, Any]:
+    base = default_ui_prefs()
+    path = _ui_prefs_path()
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                base.update({k: v for k, v in raw.items() if k in base})
+                if not isinstance(base.get("card_orders"), dict):
+                    base["card_orders"] = {}
+    except Exception:
+        pass
+    return base
+
+
+def save_ui_prefs(prefs: Dict[str, Any]) -> None:
+    path = _ui_prefs_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(prefs, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 FAN_LABELS: Dict[str, str] = {
     "cpu": "CPU Fan",
@@ -329,35 +401,53 @@ def load_svg_icon(name: str, size: int = 20, color: Optional[str] = None) -> QIc
     return QIcon(pix) if not pix.isNull() else QIcon()
 
 
-def build_stylesheet(series: str) -> str:
-    """Return a true-black #000000 QSS stylesheet with flat solid accents."""
+def _hex_to_tint(hex_col: str) -> str:
+    c = QColor(hex_col)
+    if not c.isValid():
+        return "#004450"
+    return f"#{c.red() // 4:02X}{c.green() // 4:02X}{c.blue() // 4:02X}"
+
+
+def build_stylesheet(
+    series: str,
+    accent_override: Optional[str] = None,
+    surface_style: str = "true_black",
+    density: str = "comfortable",
+) -> str:
+    """Return an authentic PredatorSense 5.x dark QSS stylesheet with chamfered/angular accents."""
     palette = SERIES_ACCENTS.get(series, SERIES_ACCENTS["predator"])
-    accent = palette["accent"]
-    tint = palette["tint"]
+    accent = accent_override if (accent_override and QColor(accent_override).isValid()) else palette["accent"]
+    tint = _hex_to_tint(accent) if accent_override else palette["tint"]
+    surf = SURFACE_STYLES.get(surface_style, SURFACE_STYLES["true_black"])
+    canvas_bg = surf["canvas"]
+    card_bg = surf["card"]
+    tile_bg = surf["tile"]
+    topbar_bg = surf["topbar"]
+    btn_pad = "5px 11px" if density == "compact" else "7px 14px"
     check_svg = (_assets_dir() / "checkbox-check.svg").as_posix()
     return f"""
 QMainWindow, QWidget#RootCanvas, QScrollArea, QWidget#ScrollContent {{
-    background-color: #000000;
-    color: #F4F4F5;
+    background-color: {canvas_bg};
+    color: #FFFFFF;
     font-family: "Inter", "Noto Sans", "Segoe UI", sans-serif;
     font-size: 13px;
 }}
 QWidget {{
-    color: #F4F4F5;
+    color: #FFFFFF;
     background-color: transparent;
 }}
 QWidget#RootCanvas, QMainWindow, QDialog {{
-    background-color: #000000;
+    background-color: {canvas_bg};
 }}
 QAbstractScrollArea {{
-    background-color: #000000;
+    background-color: {canvas_bg};
 }}
 QDoubleSpinBox, QSpinBox {{
-    background-color: #111115;
-    border: 1px solid #2E2E36;
-    border-radius: 5px;
+    background-color: {tile_bg};
+    border: 1px solid #2C2C32;
+    border-radius: 3px;
     padding: 4px 8px;
-    color: #F4F4F5;
+    color: #FFFFFF;
 }}
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button,
 QSpinBox::up-button, QSpinBox::down-button {{
@@ -370,49 +460,51 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
     background-color: #2E2E36;
 }}
 QGroupBox {{
-    background-color: #0A0A0D;
-    border: 1px solid #222228;
-    border-radius: 6px;
+    background-color: {card_bg};
+    border: 1px solid #25252C;
+    border-radius: 3px;
     margin-top: 8px;
     padding-top: 10px;
-    color: #A1A1AA;
+    color: #C0C0C0;
     font-weight: 700;
     font-size: 11px;
-    letter-spacing: 0.8px;
+    letter-spacing: 1.2px;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin;
     subcontrol-position: top left;
     left: 10px;
-    color: #A1A1AA;
+    color: #C0C0C0;
+}}
+QFrame#Topbar {{
+    background-color: {topbar_bg};
+    border-bottom: 1px solid #1C2B36;
 }}
 QFrame#Sidebar {{
-    background-color: #050507;
-    border-right: 1px solid #1E1E24;
+    background-color: {topbar_bg};
+    border-right: 1px solid #1C2B36;
 }}
 QFrame#Card {{
-    background-color: #0A0A0D;
-    border: 1px solid #222228;
-    border-radius: 8px;
+    background-color: transparent;
+    border: none;
 }}
 QFrame#HeroCard {{
-    background-color: #09090D;
-    border: 1px solid {accent};
-    border-radius: 8px;
+    background-color: transparent;
+    border: none;
 }}
 QFrame#MetricTile {{
-    background-color: #111115;
-    border: 1px solid #222228;
-    border-radius: 6px;
+    background-color: {tile_bg};
+    border: 1px solid #1F2A33;
+    border-radius: 3px;
 }}
 QFrame#MetricTile:hover {{
-    border-color: #363642;
-    background-color: #141419;
+    border-color: {accent};
+    background-color: #101A24;
 }}
 QFrame#SerialBadgeBox {{
-    background-color: #0D0D12;
-    border: 1px solid #272730;
-    border-radius: 6px;
+    background-color: {tile_bg};
+    border: 1px solid #27323D;
+    border-radius: 3px;
 }}
 QFrame#SerialBadgeBox:hover {{
     border-color: {accent};
@@ -421,50 +513,52 @@ QLabel#SerialValue {{
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
     font-size: 16px;
     font-weight: 700;
-    letter-spacing: 1.0px;
-    color: #FAFAFA;
+    letter-spacing: 1.2px;
+    color: #FFFFFF;
 }}
 QFrame#HealthPill {{
-    background-color: #0D0D12;
-    border: 1px solid #222228;
-    border-radius: 6px;
+    background-color: {tile_bg};
+    border: 1px solid #25252C;
+    border-radius: 3px;
 }}
 QLabel#StatusPill {{
     background-color: {tint};
-    color: {accent};
+    color: #81ECFF;
     border: 1px solid {accent};
-    border-radius: 10px;
-    padding: 3px 10px;
+    border-radius: 3px;
+    padding: 4px 12px;
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
     font-size: 11px;
     font-weight: 700;
+    letter-spacing: 0.8px;
 }}
 QFrame#BannerWarn {{
     background-color: #161006;
     border: 1px solid #854D0E;
-    border-radius: 6px;
+    border-radius: 3px;
 }}
 QFrame#BannerError {{
     background-color: #17090B;
     border: 1px solid #991B1B;
-    border-radius: 6px;
+    border-radius: 3px;
 }}
 QLabel#BrandTitle {{
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: 1.2px;
-    color: #FAFAFA;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 2.2px;
+    color: #FFFFFF;
 }}
 QLabel#PageTitle {{
     font-size: 20px;
-    font-weight: 700;
-    color: #FAFAFA;
+    font-weight: 800;
+    letter-spacing: 1.0px;
+    color: #FFFFFF;
 }}
 QLabel#SectionTitle {{
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.8px;
-    color: #B4B4BE;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    color: #C0C0C0;
 }}
 QLabel#MutedText {{
     font-size: 12px;
@@ -479,29 +573,31 @@ QLabel#MetricValue {{
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
     font-size: 21px;
     font-weight: 700;
-    color: #FAFAFA;
+    color: #FFFFFF;
 }}
 QLabel#SeriesBadge {{
     background-color: {tint};
     color: {accent};
     border: 1px solid {accent};
-    border-radius: 3px;
-    padding: 2px 6px;
+    border-radius: 2px;
+    padding: 2px 7px;
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
     font-size: 10px;
-    font-weight: 700;
+    font-weight: 800;
+    letter-spacing: 1.0px;
 }}
 QPushButton {{
-    background-color: #111115;
-    border: 1px solid #2E2E36;
-    border-radius: 5px;
-    padding: 7px 14px;
+    background-color: {tile_bg};
+    border: 1px solid #2C343D;
+    border-radius: 3px;
+    padding: {btn_pad};
     font-weight: 600;
     color: #E4E4E7;
 }}
 QPushButton:hover {{
-    background-color: #18181E;
-    border-color: #464652;
+    background-color: #16202A;
+    border-color: {accent};
+    color: #FFFFFF;
 }}
 QPushButton:disabled {{
     background-color: #09090B;
@@ -517,34 +613,31 @@ QPushButton#PrimaryBtn {{
     background-color: {accent};
     border-color: {accent};
     color: #000000;
-    font-weight: 700;
+    font-weight: 800;
+    letter-spacing: 0.5px;
 }}
 QPushButton#PrimaryBtn:hover {{
-    background-color: #FAFAFA;
-    border-color: #FAFAFA;
+    background-color: #81ECFF;
+    border-color: #81ECFF;
     color: #000000;
 }}
 QPushButton#TurboBtn:checked {{
     background-color: #2A0912;
-    border-color: #E11D48;
+    border-color: #FF3399;
     color: #FFFFFF;
 }}
 QPushButton#NavBtn {{
     background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    padding: 9px 12px;
-    text-align: left;
-    font-weight: 600;
-    color: #A1A1AA;
+    border: none;
+    padding: 8px 14px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: #9CA3AF;
 }}
 QPushButton#NavBtn:hover {{
-    background-color: #111115;
-    color: #F4F4F5;
+    color: #FFFFFF;
 }}
 QPushButton#NavBtn:checked {{
-    background-color: {tint};
-    border: 1px solid {accent};
     color: #FFFFFF;
 }}
 QSlider::groove:horizontal {{
@@ -2188,7 +2281,7 @@ def fade_in_widget(widget: Optional[QWidget], duration_ms: int = 180) -> None:
     prev = getattr(widget, "_fade_anim", None)
     if prev is not None and prev.state() == QPropertyAnimation.Running:
         prev.stop()
-    if not widget.isVisible():
+    if not _ANIMATIONS_ENABLED or not widget.isVisible():
         widget.setGraphicsEffect(None)
         return
     eff = QGraphicsOpacityEffect(widget)
@@ -2342,37 +2435,378 @@ class AnimatedTelemetryBar(QWidget):
         painter.end()
 
 
-class SectionCard(QFrame):
-    """Consistent flat dark card container."""
+def _chamfer_path(rect: QRectF, tl: float = 0.0, tr: float = 0.0, br: float = 0.0, bl: float = 0.0) -> QPainterPath:
+    """Build a sharp angular chamfered QPainterPath."""
+    x1, y1, x2, y2 = rect.left(), rect.top(), rect.right(), rect.bottom()
+    p = QPainterPath()
+    p.moveTo(x1 + tl, y1)
+    p.lineTo(x2 - tr, y1)
+    if tr > 0:
+        p.lineTo(x2, y1 + tr)
+    p.lineTo(x2, y2 - br)
+    if br > 0:
+        p.lineTo(x2 - br, y2)
+    p.lineTo(x1 + bl, y2)
+    if bl > 0:
+        p.lineTo(x1, y2 - bl)
+    p.lineTo(x1, y1 + tl)
+    p.closeSubpath()
+    return p
 
-    def __init__(self, title: Optional[str] = None, parent: Optional[QWidget] = None, object_name: str = "Card") -> None:
+
+class ChamferedTabButton(QPushButton):
+    """PredatorSense 5.x topbar navigation tab with top-left 18x12 chamfer and cyan fade."""
+
+    def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setObjectName("NavBtn")
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self._accent = QColor("#00C8EC")
+        self._hovered = False
+        self.setMinimumHeight(38)
+
+    def set_accent(self, hex_color: str) -> None:
+        self._accent = QColor(hex_color)
+        self.update()
+
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        path = _chamfer_path(r, tl=14.0, tr=2.0, br=2.0, bl=2.0)
+
+        if self.isChecked():
+            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
+            grad.setColorAt(0.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 65))
+            grad.setColorAt(1.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 10))
+            painter.fillPath(path, QBrush(grad))
+            painter.setPen(QPen(self._accent, 1.5))
+            painter.drawPath(path)
+        elif self._hovered:
+            painter.fillPath(path, QBrush(QColor(255, 255, 255, 14)))
+            painter.setPen(QPen(QColor("#808080"), 1.0))
+            painter.drawPath(path)
+        else:
+            painter.fillPath(path, QBrush(QColor(255, 255, 255, 4)))
+            painter.setPen(QPen(QColor("#2A323A"), 1.0))
+            painter.drawPath(path)
+        painter.end()
+        super().paintEvent(event)
+
+
+class ChamferedModeButton(QPushButton):
+    """PredatorSense 5.x chamfered operating mode card button."""
+
+    def __init__(self, text: str, is_turbo: bool = False, parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self._is_turbo = is_turbo
+        self._accent = QColor("#FF3399" if is_turbo else "#00C8EC")
+        self._hovered = False
+        self.setMinimumHeight(46)
+        if is_turbo:
+            self.setObjectName("TurboBtn")
+
+    def set_accent(self, hex_color: str) -> None:
+        if not self._is_turbo:
+            self._accent = QColor(hex_color)
+            self.update()
+
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        path = _chamfer_path(r, tl=13.0, tr=2.0, br=2.0, bl=2.0)
+
+        if self.isChecked():
+            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
+            dark_stop = QColor("#2A0912" if self._is_turbo else "#004450")
+            bright_stop = QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 195)
+            grad.setColorAt(0.0, dark_stop)
+            grad.setColorAt(1.0, bright_stop)
+            painter.fillPath(path, QBrush(grad))
+            border_col = QColor("#FF66B2" if self._is_turbo else "#81ECFF")
+            painter.setPen(QPen(border_col, 1.8))
+            painter.drawPath(path)
+        else:
+            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
+            grad.setColorAt(0.0, QColor("#040608"))
+            grad.setColorAt(1.0, QColor("#181D22" if self._hovered else "#101418"))
+            painter.fillPath(path, QBrush(grad))
+            painter.setPen(QPen(QColor(self._accent if self._hovered else "#2E363E"), 1.3))
+            painter.drawPath(path)
+
+        painter.setPen(QPen(QColor("#FFFFFF" if (self.isChecked() or self.isEnabled()) else "#52525B")))
+        font = painter.font()
+        font.setBold(True)
+        font.setPointSize(10)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.0)
+        painter.setFont(font)
+        painter.drawText(r, Qt.AlignCenter, self.text())
+        painter.end()
+
+
+class HexPillButton(QPushButton):
+    """PredatorSense 5.x hexagonal pointed pill button for Fan Auto/Max/Custom."""
+
+    def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self._accent = QColor("#00C8EC")
+        self._hovered = False
+        self.setMinimumHeight(36)
+
+    def set_accent(self, hex_color: str) -> None:
+        self._accent = QColor(hex_color)
+        self.update()
+
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        mid_y = r.center().y()
+        cut = 9.0
+        path = QPainterPath()
+        path.moveTo(r.left() + cut, r.top())
+        path.lineTo(r.right() - cut, r.top())
+        path.lineTo(r.right(), mid_y)
+        path.lineTo(r.right() - cut, r.bottom())
+        path.lineTo(r.left() + cut, r.bottom())
+        path.lineTo(r.left(), mid_y)
+        path.closeSubpath()
+
+        if self.isChecked():
+            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
+            grad.setColorAt(0.0, self._accent)
+            grad.setColorAt(1.0, QColor("#004450"))
+            painter.fillPath(path, QBrush(grad))
+            painter.setPen(QPen(QColor("#81ECFF"), 1.6))
+            painter.drawPath(path)
+        else:
+            painter.fillPath(path, QBrush(QColor(255, 255, 255, 18 if self._hovered else 10)))
+            painter.setPen(QPen(QColor(self._accent if self._hovered else "#323840"), 1.2))
+            painter.drawPath(path)
+
+        painter.setPen(QPen(QColor("#FFFFFF" if self.isEnabled() else "#52525B")))
+        font = painter.font()
+        font.setBold(True)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.9)
+        painter.setFont(font)
+        painter.drawText(r, Qt.AlignCenter, self.text())
+        painter.end()
+
+
+class RadialArcGauge(QWidget):
+    """PredatorSense 5.x 270-degree radial arc gauge with animated sweep and tick marks."""
+
+    def __init__(self, accent: str = "#00C8EC", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._progress = 0.0
+        self._value_text = "--"
+        self._accent = QColor(accent)
+        self._arc_color = QColor(accent)
+        self._anim = QPropertyAnimation(self, b"progress", self)
+        self._anim.setDuration(260)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.setMinimumSize(108, 92)
+        self.setFixedHeight(96)
+
+    def _get_progress(self) -> float:
+        return self._progress
+
+    def _set_progress(self, val: float) -> None:
+        self._progress = max(0.0, min(1.0, val))
+        self.update()
+
+    progress = Property(float, _get_progress, _set_progress)  # type: ignore[arg-type]
+
+    def set_value(self, fraction: float, text: str, color: Optional[str] = None) -> None:
+        self._value_text = text
+        if color:
+            self._arc_color = QColor(color)
+        target = max(0.0, min(1.0, fraction))
+        if not _ANIMATIONS_ENABLED or abs(target - self._progress) < 0.01:
+            self._progress = target
+            self.update()
+            return
+        self._anim.stop()
+        self._anim.setStartValue(self._progress)
+        self._anim.setEndValue(target)
+        self._anim.start()
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        size = min(self.width(), self.height()) - 10.0
+        cx, cy = self.width() / 2.0, self.height() / 2.0 + 4.0
+        arc_rect = QRectF(cx - size / 2.0, cy - size / 2.0, size, size)
+        outer_rect = arc_rect.adjusted(-5.0, -5.0, 5.0, 5.0)
+
+        # Outer subtle Predator bracket arcs (#003E46)
+        bracket_pen = QPen(QColor("#003E46"), 2.0)
+        painter.setPen(bracket_pen)
+        painter.drawArc(outer_rect, 150 * 16, 65 * 16)
+        painter.drawArc(outer_rect, -35 * 16, 65 * 16)
+
+        # Background 270-degree track (start 225 deg, sweep -270 deg clockwise)
+        track_pen = QPen(QColor("#1A232C"), 7.0, Qt.SolidLine, Qt.FlatCap)
+        painter.setPen(track_pen)
+        painter.drawArc(arc_rect, 225 * 16, -270 * 16)
+
+        # Segmented radial tick marks
+        tick_pen = QPen(QColor("#2A3844"), 1.3)
+        painter.setPen(tick_pen)
+        rad_in = size / 2.0 - 9.0
+        rad_out = size / 2.0 - 5.0
+        for step in range(10):
+            ang_deg = 225.0 - step * 30.0
+            ang = math.radians(ang_deg)
+            x1 = cx + rad_in * math.cos(ang)
+            y1 = cy - rad_in * math.sin(ang)
+            x2 = cx + rad_out * math.cos(ang)
+            y2 = cy - rad_out * math.sin(ang)
+            painter.drawLine(int(x1), int(y1), int(x2), int(y2))
+
+        # Active sweep arc
+        if self._progress > 0.005:
+            span = -270.0 * self._progress
+            grad = QLinearGradient(arc_rect.bottomLeft(), arc_rect.topRight())
+            grad.setColorAt(0.0, QColor("#00B4FF"))
+            grad.setColorAt(1.0, self._arc_color)
+            val_pen = QPen(QBrush(grad), 7.5, Qt.SolidLine, Qt.RoundCap)
+            painter.setPen(val_pen)
+            painter.drawArc(arc_rect, 225 * 16, int(span * 16))
+
+        # Center numeric readout
+        painter.setPen(QPen(QColor("#FFFFFF")))
+        font = painter.font()
+        font.setFamily("JetBrains Mono")
+        font.setBold(True)
+        font.setPointSize(13 if len(self._value_text) <= 6 else 10)
+        painter.setFont(font)
+        painter.drawText(arc_rect, Qt.AlignCenter, self._value_text)
+        painter.end()
+
+
+class SectionCard(QFrame):
+    """PredatorSense 5.x chamfered obsidian/cyan card with optional layout reorder buttons."""
+
+    def __init__(
+        self,
+        title: Optional[str] = None,
+        parent: Optional[QWidget] = None,
+        object_name: str = "Card",
+        card_id: Optional[str] = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName(object_name)
+        self.card_id = card_id
+        self._accent = QColor("#00C8EC")
+        self._is_hero = object_name == "HeroCard"
         self.vbox = QVBoxLayout(self)
         self.vbox.setContentsMargins(16, 14, 16, 14)
         self.vbox.setSpacing(12)
+        self.btn_move_up: Optional[QPushButton] = None
+        self.btn_move_down: Optional[QPushButton] = None
         if title:
+            hdr_row = QHBoxLayout()
+            hdr_row.setSpacing(6)
             hdr = QLabel(title.upper())
             hdr.setObjectName("SectionTitle")
-            self.vbox.addWidget(hdr)
+            hdr_row.addWidget(hdr)
+            hdr_row.addStretch()
+            if card_id:
+                self.btn_move_up = QPushButton("▲")
+                self.btn_move_up.setFixedSize(26, 22)
+                self.btn_move_up.setToolTip("Move panel up")
+                self.btn_move_up.hide()
+                self.btn_move_down = QPushButton("▼")
+                self.btn_move_down.setFixedSize(26, 22)
+                self.btn_move_down.setToolTip("Move panel down")
+                self.btn_move_down.hide()
+                hdr_row.addWidget(self.btn_move_up)
+                hdr_row.addWidget(self.btn_move_down)
+            self.vbox.addLayout(hdr_row)
+
+    def set_accent(self, hex_color: str) -> None:
+        self._accent = QColor(hex_color)
+        self.update()
+
+    def set_reorder_visible(self, visible: bool) -> None:
+        if self.btn_move_up is not None:
+            self.btn_move_up.setVisible(visible)
+        if self.btn_move_down is not None:
+            self.btn_move_down.setVisible(visible)
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        path = _chamfer_path(r, tl=2.0, tr=14.0, br=14.0, bl=2.0)
+        grad = QLinearGradient(r.topLeft(), r.bottomRight())
+        grad.setColorAt(0.0, QColor(4, 12, 16, 225))
+        grad.setColorAt(1.0, QColor(0, 24, 28, 210))
+        painter.fillPath(path, QBrush(grad))
+        alpha = 180 if self._is_hero else 72
+        painter.setPen(QPen(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), alpha), 1.2))
+        painter.drawPath(path)
+
+        # Corner deco tick
+        tick_pen = QPen(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 140), 2.0)
+        painter.setPen(tick_pen)
+        painter.drawLine(int(r.left() + 4), int(r.top() + 1), int(r.left() + 26), int(r.top() + 1))
+        painter.end()
 
 
 class TelemetryTile(QFrame):
-    """Compact metric readout tile with SVG icon, live status dot, monospace value, and animated bar."""
+    """PredatorSense 5.x telemetry tile featuring a 270° radial arc gauge + live status dot."""
 
     def __init__(self, title: str, icon_name: str, accent: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("MetricTile")
-        self.setMinimumWidth(160)
+        self.setMinimumWidth(165)
         self._accent = accent
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(4)
 
         top = QHBoxLayout()
-        top.setSpacing(8)
+        top.setSpacing(6)
         self.icon_lbl = QLabel()
-        self.icon_lbl.setFixedSize(18, 18)
+        self.icon_lbl.setFixedSize(16, 16)
         self._icon_name = icon_name
         title_lbl = QLabel(title.upper())
         title_lbl.setObjectName("SectionTitle")
@@ -2384,23 +2818,27 @@ class TelemetryTile(QFrame):
         top.addWidget(self.status_dot)
         layout.addLayout(top)
 
+        self.gauge = RadialArcGauge(accent)
+        layout.addWidget(self.gauge)
+
+        # Kept for backwards compatibility with callers/tests
         self.value_lbl = QLabel("--")
-        self.value_lbl.setObjectName("MetricValue")
-        layout.addWidget(self.value_lbl)
+        self.value_lbl.hide()
 
         self.sub_lbl = QLabel("")
         self.sub_lbl.setObjectName("MutedText")
+        self.sub_lbl.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.sub_lbl)
 
         self.progress_bar = AnimatedTelemetryBar(accent)
         self.progress_bar.hide()
-        layout.addWidget(self.progress_bar)
 
         self.set_accent(accent)
 
     def set_accent(self, color: str) -> None:
         self._accent = color
-        pix = load_svg_pixmap(self._icon_name, size=18, color=color)
+        self.gauge._accent = QColor(color)
+        pix = load_svg_pixmap(self._icon_name, size=16, color=color)
         if not pix.isNull():
             self.icon_lbl.setPixmap(pix)
 
@@ -2413,16 +2851,12 @@ class TelemetryTile(QFrame):
         bar_color: Optional[str] = None,
     ) -> None:
         self.value_lbl.setText(value)
-        self.value_lbl.setStyleSheet(f"color: {value_color};" if value_color else "")
         self.sub_lbl.setText(subtitle)
         self.sub_lbl.setVisible(bool(subtitle))
         dot_col = bar_color or value_color or (self._accent if value != "--" else "#3F3F46")
         self.status_dot.setStyleSheet(f"font-size: 9px; color: {dot_col};")
-        if progress is not None:
-            self.progress_bar.show()
-            self.progress_bar.set_value(progress, bar_color or self._accent)
-        else:
-            self.progress_bar.hide()
+        short_val = value.replace(" RPM", "").replace("Suspended (RTD3)", "RTD3")
+        self.gauge.set_value(progress if progress is not None else 0.0, short_val, bar_color or value_color or self._accent)
 
 
 def _make_scroll_page(widget: QWidget) -> QScrollArea:
@@ -2443,6 +2877,81 @@ def _temp_color(temp_c: Optional[int], accent: str) -> str:
     if temp_c >= 68:
         return "#F59E0B"
     return "#10B981"
+
+
+def _apply_card_order(layout: QVBoxLayout, cards: Dict[str, SectionCard], order: List[str]) -> None:
+    """Reorder SectionCard widgets inside a QVBoxLayout according to `order` (preserving stretch at end)."""
+    valid = [cid for cid in order if cid in cards]
+    for cid in cards:
+        if cid not in valid:
+            valid.append(cid)
+    for cid in valid:
+        layout.removeWidget(cards[cid])
+    insert_at = max(0, layout.count() - 1) if layout.count() > 0 else 0
+    for offset, cid in enumerate(valid):
+        layout.insertWidget(insert_at + offset, cards[cid])
+
+
+def _wire_card_reorder(
+    page_key: str,
+    layout: QVBoxLayout,
+    cards: Dict[str, SectionCard],
+    default_order: List[str],
+    hdr_row: QHBoxLayout,
+) -> Tuple[QPushButton, QPushButton]:
+    """Attach Customize Layout & Reset Order buttons to a page header and wire ▲/▼ card buttons."""
+    btn_cust = QPushButton("Customize Layout")
+    btn_cust.setCheckable(True)
+    btn_reset = QPushButton("Reset Order")
+    btn_reset.hide()
+    hdr_row.addWidget(btn_cust)
+    hdr_row.addWidget(btn_reset)
+
+    def _current_order() -> List[str]:
+        found: List[str] = []
+        for i in range(layout.count()):
+            w = layout.itemAt(i).widget()
+            if isinstance(w, SectionCard) and w.card_id:
+                found.append(w.card_id)
+        return found or list(default_order)
+
+    def _move(cid: str, delta: int) -> None:
+        cur = _current_order()
+        if cid not in cur:
+            return
+        idx = cur.index(cid)
+        nxt = idx + delta
+        if 0 <= nxt < len(cur):
+            cur[idx], cur[nxt] = cur[nxt], cur[idx]
+            _apply_card_order(layout, cards, cur)
+            prefs = load_ui_prefs()
+            prefs.setdefault("card_orders", {})[page_key] = cur
+            save_ui_prefs(prefs)
+
+    for cid, card in cards.items():
+        if card.btn_move_up is not None:
+            card.btn_move_up.clicked.connect(lambda _c=False, c=cid: _move(c, -1))
+        if card.btn_move_down is not None:
+            card.btn_move_down.clicked.connect(lambda _c=False, c=cid: _move(c, 1))
+
+    def _toggle_cust(checked: bool) -> None:
+        btn_reset.setVisible(checked)
+        for card in cards.values():
+            card.set_reorder_visible(checked)
+
+    def _reset_order() -> None:
+        _apply_card_order(layout, cards, list(default_order))
+        prefs = load_ui_prefs()
+        prefs.setdefault("card_orders", {}).pop(page_key, None)
+        save_ui_prefs(prefs)
+
+    btn_cust.toggled.connect(_toggle_cust)
+    btn_reset.clicked.connect(_reset_order)
+
+    saved_order = load_ui_prefs().get("card_orders", {}).get(page_key)
+    if isinstance(saved_order, list) and saved_order:
+        _apply_card_order(layout, cards, saved_order)
+    return btn_cust, btn_reset
 
 
 class OverviewPage(QWidget):
@@ -2506,7 +3015,7 @@ class OverviewPage(QWidget):
         root.addWidget(self.status_banner)
 
         # Telemetry Grid
-        self.telem_card = SectionCard("Live Telemetry")
+        self.telem_card = SectionCard("Live Telemetry", card_id="telem")
         self.telem_grid = QGridLayout()
         self.telem_grid.setSpacing(10)
         self.tile_cpu = TelemetryTile("CPU Temp", "status-cpu.svg", self._accent)
@@ -2525,7 +3034,7 @@ class OverviewPage(QWidget):
         root.addWidget(self.telem_card)
 
         # Quick Operating Mode Card
-        self.power_card = SectionCard("Operating Profile")
+        self.power_card = SectionCard("Operating Profile", card_id="power")
         self.power_btn_layout = QHBoxLayout()
         self.power_btn_layout.setSpacing(8)
         self.power_group = QButtonGroup(self)
@@ -2536,7 +3045,7 @@ class OverviewPage(QWidget):
         root.addWidget(self.power_card)
 
         # Tabbed Summary Capabilities Card
-        self.summary_card = SectionCard("Detected Hardware Capabilities")
+        self.summary_card = SectionCard("Detected Hardware Capabilities", card_id="summary")
         self.summary_tabs = QTabWidget()
         _wire_tab_fade(self.summary_tabs)
 
@@ -2558,6 +3067,14 @@ class OverviewPage(QWidget):
         root.addWidget(self.summary_card)
 
         root.addStretch()
+        self._reorder_cards = {
+            "telem": self.telem_card,
+            "power": self.power_card,
+            "summary": self.summary_card,
+        }
+        self.btn_customize_layout, self.btn_reset_layout = _wire_card_reorder(
+            "overview", root, self._reorder_cards, ["telem", "power", "summary"], hdr_row
+        )
 
     def update_state(self, snap: GuiSnapshot, accent: str) -> None:
         self._accent = accent
@@ -2672,18 +3189,20 @@ class OverviewPage(QWidget):
             while self.power_btn_layout.count():
                 self.power_btn_layout.takeAt(0)
             for m, lbl in sig:
-                btn = QPushButton(lbl)
-                btn.setCheckable(True)
-                if m == "turbo":
-                    btn.setObjectName("TurboBtn")
+                btn = ChamferedModeButton(lbl, is_turbo=(m == "turbo"))
+                btn.set_accent(accent)
                 btn.clicked.connect(lambda checked, mode=m: self._on_power_mode(mode))
                 self.power_group.addButton(btn)
                 self._power_buttons[m] = btn
                 self.power_btn_layout.addWidget(btn)
             self._rendered_power_sig = sig
 
+        for card in self._reorder_cards.values():
+            card.set_accent(accent)
         self.power_card.setVisible(bool(modes) or snap.driver_loaded)
         for m, btn in self._power_buttons.items():
+            if isinstance(btn, ChamferedModeButton):
+                btn.set_accent(accent)
             btn.setEnabled(snap.writable)
             btn.setChecked(m == snap.power_mode)
         if snap.power_mode:
@@ -2766,6 +3285,7 @@ class PerformanceFansPage(QWidget):
         root.setContentsMargins(24, 22, 24, 24)
         root.setSpacing(16)
 
+        hdr_row = QHBoxLayout()
         hdr = QVBoxLayout()
         hdr.setSpacing(2)
         title = QLabel("Performance & Fans")
@@ -2774,7 +3294,9 @@ class PerformanceFansPage(QWidget):
         sub.setObjectName("MutedText")
         hdr.addWidget(title)
         hdr.addWidget(sub)
-        root.addLayout(hdr)
+        hdr_row.addLayout(hdr)
+        hdr_row.addStretch()
+        root.addLayout(hdr_row)
 
         self.perf_tabs = QTabWidget()
         _wire_tab_fade(self.perf_tabs)
@@ -2787,7 +3309,7 @@ class PerformanceFansPage(QWidget):
         therm_lay.setSpacing(14)
 
         # Operating Modes
-        self.power_card = SectionCard("Operating & Thermal Modes")
+        self.power_card = SectionCard("Operating & Thermal Modes", card_id="power")
         self.power_grid = QGridLayout()
         self.power_grid.setSpacing(8)
         self.power_group = QButtonGroup(self)
@@ -2795,14 +3317,13 @@ class PerformanceFansPage(QWidget):
         therm_lay.addWidget(self.power_card)
 
         # Fan Control Card
-        self.fan_card = SectionCard("Fan Mode & Speed Control")
+        self.fan_card = SectionCard("Fan Mode & Speed Control", card_id="fans")
         f_btn_row = QHBoxLayout()
         f_btn_row.setSpacing(8)
         self.fan_group = QButtonGroup(self)
         self.fan_buttons: Dict[str, QPushButton] = {}
         for fmode, label in (("auto", "AUTO"), ("turbo", "MAX / TURBO"), ("custom", "CUSTOM")):
-            btn = QPushButton(label)
-            btn.setCheckable(True)
+            btn = HexPillButton(label)
             btn.clicked.connect(lambda checked, fm=fmode: self._handle_fan_mode(fm))
             self.fan_group.addButton(btn)
             self.fan_buttons[fmode] = btn
@@ -2829,6 +3350,11 @@ class PerformanceFansPage(QWidget):
         therm_lay.addWidget(self.fan_card)
         therm_lay.addStretch()
         self.perf_tabs.addTab(self.tab_thermal, "Power && Fans")
+
+        self._reorder_cards = {"power": self.power_card, "fans": self.fan_card}
+        self.btn_customize_layout, self.btn_reset_layout = _wire_card_reorder(
+            "performance", therm_lay, self._reorder_cards, ["power", "fans"], hdr_row
+        )
 
         # Tab 1: GPU & Overclocking
         self.tab_oc = QWidget()
@@ -2871,10 +3397,7 @@ class PerformanceFansPage(QWidget):
             while self.power_grid.count():
                 self.power_grid.takeAt(0)
             for idx, (m, lbl) in enumerate(sig):
-                btn = QPushButton(lbl)
-                btn.setCheckable(True)
-                if m == "turbo":
-                    btn.setObjectName("TurboBtn")
+                btn = ChamferedModeButton(lbl, is_turbo=(m == "turbo"))
                 btn.clicked.connect(lambda checked, mode=m: self._on_power_mode(mode))
                 self.power_group.addButton(btn)
                 self._power_buttons[m] = btn
@@ -4083,12 +4606,14 @@ class SystemSettingsPage(QWidget):
         on_toggle: Callable[[str, bool], None],
         on_gpu_mode: Callable[[int], None],
         on_setting_value: Optional[Callable[[str, Any], None]] = None,
+        on_appearance_changed: Optional[Callable[[], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._on_toggle = on_toggle
         self._on_gpu_mode = on_gpu_mode
         self._on_setting_value = on_setting_value
+        self._on_appearance_changed = on_appearance_changed
         self._checkboxes: Dict[str, AnimatedToggle] = {}
         self._toggle_rows: Dict[str, QFrame] = {}
         self._enum_combos: Dict[str, QComboBox] = {}
@@ -4099,6 +4624,7 @@ class SystemSettingsPage(QWidget):
         root.setContentsMargins(24, 22, 24, 24)
         root.setSpacing(16)
 
+        hdr_row = QHBoxLayout()
         hdr = QVBoxLayout()
         hdr.setSpacing(2)
         title = QLabel("System Settings")
@@ -4107,7 +4633,9 @@ class SystemSettingsPage(QWidget):
         self.lbl_settings_sub.setObjectName("MutedText")
         hdr.addWidget(title)
         hdr.addWidget(self.lbl_settings_sub)
-        root.addLayout(hdr)
+        hdr_row.addLayout(hdr)
+        hdr_row.addStretch()
+        root.addLayout(hdr_row)
 
         self.settings_tabs = QTabWidget()
         _wire_tab_fade(self.settings_tabs)
@@ -4119,7 +4647,7 @@ class SystemSettingsPage(QWidget):
         hw_lay.setContentsMargins(6, 10, 6, 6)
         hw_lay.setSpacing(14)
 
-        self.toggles_card = SectionCard("Detected Hardware Utilities")
+        self.toggles_card = SectionCard("Detected Hardware Utilities", card_id="toggles")
         self.toggles_layout = QVBoxLayout()
         self.toggles_layout.setSpacing(8)
         for key, label, desc in TOGGLE_LABELS:
@@ -4168,7 +4696,7 @@ class SystemSettingsPage(QWidget):
         hw_lay.addWidget(self.toggles_card)
 
         # GPU Mode card (dynamic)
-        self.gpu_card = SectionCard("Graphics Mode (GPU MUX)")
+        self.gpu_card = SectionCard("Graphics Mode (GPU MUX)", card_id="gpu")
         g_row = QHBoxLayout()
         self.cmb_gpu_mode = QComboBox()
         for val, lbl in GPU_MODE_CHOICES:
@@ -4183,6 +4711,11 @@ class SystemSettingsPage(QWidget):
         hw_lay.addWidget(self.gpu_card)
         hw_lay.addStretch()
         self.settings_tabs.addTab(self.tab_hw_settings, "Hardware && GPU")
+
+        self._reorder_cards = {"toggles": self.toggles_card, "gpu": self.gpu_card}
+        self.btn_customize_layout, self.btn_reset_layout = _wire_card_reorder(
+            "settings", hw_lay, self._reorder_cards, ["toggles", "gpu"], hdr_row
+        )
 
         # Tab 1: Desktop & Hotkeys
         self.tab_desktop = QWidget()
@@ -4223,6 +4756,157 @@ class SystemSettingsPage(QWidget):
         desk_lay.addWidget(self.hotkey_card)
         desk_lay.addStretch()
         self.settings_tabs.addTab(self.tab_desktop, "Desktop && Hotkeys")
+
+        # Tab 2: Appearance & Personalization (persisted in ~/.config/predatorsense/ui_prefs.json)
+        self.tab_appearance = QWidget()
+        app_lay = QVBoxLayout(self.tab_appearance)
+        app_lay.setContentsMargins(6, 10, 6, 6)
+        app_lay.setSpacing(14)
+
+        self.appearance_card = SectionCard("Theme, Colors & Personalization")
+        prefs = load_ui_prefs()
+
+        # Accent Color Presets + Custom Picker
+        acc_lbl = QLabel("Accent Color")
+        acc_lbl.setStyleSheet("font-weight: 600;")
+        self.appearance_card.vbox.addWidget(acc_lbl)
+
+        acc_grid = QGridLayout()
+        acc_grid.setSpacing(6)
+        self._accent_btns: List[QPushButton] = []
+        for idx, (pname, phex) in enumerate(ACCENT_PRESETS):
+            pb = QPushButton(pname)
+            pb.setCheckable(True)
+            if phex:
+                pb.setStyleSheet(f"border-left: 4px solid {phex}; padding: 5px 10px;")
+            pb.clicked.connect(lambda _c=False, hx=phex: self._set_accent_pref(hx))
+            self._accent_btns.append(pb)
+            acc_grid.addWidget(pb, idx // 4, idx % 4)
+        self.btn_custom_accent = QPushButton("Custom Color...")
+        self.btn_custom_accent.clicked.connect(self._pick_custom_accent)
+        acc_grid.addWidget(self.btn_custom_accent, len(ACCENT_PRESETS) // 4, len(ACCENT_PRESETS) % 4)
+        self.appearance_card.vbox.addLayout(acc_grid)
+
+        # Surface Style & Density
+        surf_row = QGridLayout()
+        surf_row.setHorizontalSpacing(14)
+        surf_row.setVerticalSpacing(10)
+        surf_row.addWidget(QLabel("Surface Style"), 0, 0)
+        self.cmb_surface_style = QComboBox()
+        for skey, sinfo in SURFACE_STYLES.items():
+            self.cmb_surface_style.addItem(sinfo["label"], skey)
+        s_idx = self.cmb_surface_style.findData(prefs.get("surface_style", "true_black"))
+        if s_idx >= 0:
+            self.cmb_surface_style.setCurrentIndex(s_idx)
+        self.cmb_surface_style.currentIndexChanged.connect(self._on_surface_changed)
+        surf_row.addWidget(self.cmb_surface_style, 0, 1)
+
+        surf_row.addWidget(QLabel("Layout Density"), 1, 0)
+        self.cmb_density = QComboBox()
+        self.cmb_density.addItem("Comfortable", "comfortable")
+        self.cmb_density.addItem("Compact", "compact")
+        d_idx = self.cmb_density.findData(prefs.get("density", "comfortable"))
+        if d_idx >= 0:
+            self.cmb_density.setCurrentIndex(d_idx)
+        self.cmb_density.currentIndexChanged.connect(self._on_density_changed)
+        surf_row.addWidget(self.cmb_density, 1, 1)
+        surf_row.setColumnStretch(1, 1)
+        self.appearance_card.vbox.addLayout(surf_row)
+
+        # Animations toggle
+        anim_row = QFrame()
+        anim_row.setObjectName("MetricTile")
+        an_lay = QHBoxLayout(anim_row)
+        an_lay.setContentsMargins(14, 10, 14, 10)
+        an_txt = QVBoxLayout()
+        an_txt.setSpacing(2)
+        an_t = QLabel("Smooth UI Animations")
+        an_t.setStyleSheet("font-weight: 600;")
+        an_d = QLabel("Enable smooth page fade-ins, radial gauge sweeps, and toggle transitions.")
+        an_d.setObjectName("MutedText")
+        an_txt.addWidget(an_t)
+        an_txt.addWidget(an_d)
+        an_lay.addLayout(an_txt, 1)
+        self.chk_ui_animations = AnimatedToggle()
+        self.chk_ui_animations.setChecked(bool(prefs.get("animations_enabled", True)))
+        self.chk_ui_animations.toggled.connect(self._on_animations_toggled)
+        an_lay.addWidget(self.chk_ui_animations)
+        self.appearance_card.vbox.addWidget(anim_row)
+
+        reset_row = QHBoxLayout()
+        reset_row.addStretch()
+        self.btn_reset_appearance = QPushButton("Reset Appearance to Default")
+        self.btn_reset_appearance.clicked.connect(self._reset_appearance)
+        reset_row.addWidget(self.btn_reset_appearance)
+        self.appearance_card.vbox.addLayout(reset_row)
+
+        app_lay.addWidget(self.appearance_card)
+        app_lay.addStretch()
+        self.settings_tabs.addTab(self.tab_appearance, "Appearance")
+        self._sync_appearance_controls()
+
+    def _sync_appearance_controls(self) -> None:
+        prefs = load_ui_prefs()
+        cur_acc = prefs.get("accent_color")
+        for idx, (_pname, phex) in enumerate(ACCENT_PRESETS):
+            self._accent_btns[idx].setChecked(phex == cur_acc)
+
+    def _set_accent_pref(self, hex_col: Optional[str]) -> None:
+        prefs = load_ui_prefs()
+        prefs["accent_color"] = hex_col
+        save_ui_prefs(prefs)
+        self._sync_appearance_controls()
+        if self._on_appearance_changed:
+            self._on_appearance_changed()
+
+    def _pick_custom_accent(self) -> None:
+        prefs = load_ui_prefs()
+        init = QColor(prefs.get("accent_color") or "#00C8EC")
+        c = QColorDialog.getColor(init, self, "Choose PredatorSense Accent Color")
+        if c.isValid():
+            self._set_accent_pref(c.name().upper())
+
+    def _on_surface_changed(self) -> None:
+        prefs = load_ui_prefs()
+        prefs["surface_style"] = self.cmb_surface_style.currentData() or "true_black"
+        save_ui_prefs(prefs)
+        if self._on_appearance_changed:
+            self._on_appearance_changed()
+
+    def _on_density_changed(self) -> None:
+        prefs = load_ui_prefs()
+        prefs["density"] = self.cmb_density.currentData() or "comfortable"
+        save_ui_prefs(prefs)
+        if self._on_appearance_changed:
+            self._on_appearance_changed()
+
+    def _on_animations_toggled(self, checked: bool) -> None:
+        prefs = load_ui_prefs()
+        prefs["animations_enabled"] = bool(checked)
+        save_ui_prefs(prefs)
+        if self._on_appearance_changed:
+            self._on_appearance_changed()
+
+    def _reset_appearance(self) -> None:
+        prefs = load_ui_prefs()
+        defaults = default_ui_prefs()
+        prefs["accent_color"] = defaults["accent_color"]
+        prefs["surface_style"] = defaults["surface_style"]
+        prefs["animations_enabled"] = defaults["animations_enabled"]
+        prefs["density"] = defaults["density"]
+        save_ui_prefs(prefs)
+        self.cmb_surface_style.blockSignals(True)
+        self.cmb_surface_style.setCurrentIndex(max(0, self.cmb_surface_style.findData("true_black")))
+        self.cmb_surface_style.blockSignals(False)
+        self.cmb_density.blockSignals(True)
+        self.cmb_density.setCurrentIndex(max(0, self.cmb_density.findData("comfortable")))
+        self.cmb_density.blockSignals(False)
+        self.chk_ui_animations.blockSignals(True)
+        self.chk_ui_animations.setChecked(True)
+        self.chk_ui_animations.blockSignals(False)
+        self._sync_appearance_controls()
+        if self._on_appearance_changed:
+            self._on_appearance_changed()
 
     def _on_predator_key_toggled(self, checked: bool) -> None:
         ok, msg = set_hotkey_launch_enabled(checked)
@@ -4640,27 +5324,27 @@ class PredatorSenseWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("RootCanvas")
         self.setCentralWidget(central)
-        shell = QHBoxLayout(central)
+        shell = QVBoxLayout(central)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        # Sidebar
-        self.sidebar = QFrame()
-        self.sidebar.setObjectName("Sidebar")
-        self.sidebar.setFixedWidth(220)
-        sb_lay = QVBoxLayout(self.sidebar)
-        sb_lay.setContentsMargins(14, 18, 14, 16)
-        sb_lay.setSpacing(14)
+        # Authentic PredatorSense 5.x Topbar Navigation
+        self.topbar = QFrame()
+        self.topbar.setObjectName("Topbar")
+        self.topbar.setFixedHeight(62)
+        tb_lay = QHBoxLayout(self.topbar)
+        tb_lay.setContentsMargins(18, 8, 18, 8)
+        tb_lay.setSpacing(14)
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
         self.lbl_logo = QLabel()
-        self.lbl_logo.setFixedSize(28, 28)
-        logo_pix = load_svg_pixmap("org.predatorsense.PredatorSense.svg", size=28)
+        self.lbl_logo.setFixedSize(32, 32)
+        logo_pix = load_svg_pixmap("org.predatorsense.PredatorSense.svg", size=32)
         if not logo_pix.isNull():
             self.lbl_logo.setPixmap(logo_pix)
         brand_col = QVBoxLayout()
-        brand_col.setSpacing(2)
+        brand_col.setSpacing(1)
         brand_title = QLabel("PREDATORSENSE")
         brand_title.setObjectName("BrandTitle")
         self.lbl_series_badge = QLabel("PREDATOR")
@@ -4670,56 +5354,57 @@ class PredatorSenseWindow(QMainWindow):
         brand_col.addWidget(self.lbl_series_badge)
         brand_row.addWidget(self.lbl_logo)
         brand_row.addLayout(brand_col)
-        brand_row.addStretch()
-        sb_lay.addLayout(brand_row)
-
-        self.lbl_sidebar_model = QLabel("Detecting...")
-        self.lbl_sidebar_model.setObjectName("MutedText")
-        self.lbl_sidebar_model.setWordWrap(True)
-        sb_lay.addWidget(self.lbl_sidebar_model)
+        tb_lay.addLayout(brand_row)
 
         self.nav_group = QButtonGroup(self)
         self.nav_buttons: List[Tuple[QPushButton, str]] = []
         nav_specs = [
-            ("Overview", "nav-overview.svg"),
-            ("Performance && Fans", "nav-performance.svg"),
-            ("Lighting", "nav-lighting.svg"),
-            ("System Settings", "nav-settings.svg"),
-            ("Diagnostics", "nav-diagnostics.svg"),
+            ("OVERVIEW", "nav-overview.svg"),
+            ("PERFORMANCE", "nav-performance.svg"),
+            ("LIGHTING", "nav-lighting.svg"),
+            ("SETTINGS", "nav-settings.svg"),
+            ("DIAGNOSTICS", "nav-diagnostics.svg"),
         ]
-        nav_box = QVBoxLayout()
-        nav_box.setSpacing(4)
+        nav_box = QHBoxLayout()
+        nav_box.setSpacing(6)
         for idx, (label, icon_name) in enumerate(nav_specs):
-            btn = QPushButton(f"  {label}")
-            btn.setObjectName("NavBtn")
-            btn.setCheckable(True)
-            btn.setIconSize(QSize(18, 18))
+            btn = ChamferedTabButton(f" {label}")
+            btn.setIconSize(QSize(16, 16))
             btn.clicked.connect(lambda checked, i=idx: self._select_page(i))
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append((btn, icon_name))
             nav_box.addWidget(btn)
-        sb_lay.addLayout(nav_box)
-        sb_lay.addStretch()
+        tb_lay.addLayout(nav_box)
+        tb_lay.addStretch()
 
+        status_col = QVBoxLayout()
+        status_col.setSpacing(1)
+        self.lbl_sidebar_model = QLabel("Detecting...")
+        self.lbl_sidebar_model.setObjectName("MutedText")
+        self.lbl_sidebar_model.setAlignment(Qt.AlignRight)
         transport_row = QHBoxLayout()
-        transport_row.setSpacing(8)
+        transport_row.setSpacing(6)
+        transport_row.addStretch()
         self.lbl_transport_dot = QLabel("●")
-        self.lbl_transport_dot.setStyleSheet("font-size: 10px; color: #71717A;")
-        self.lbl_transport = QLabel("Status: Initializing")
+        self.lbl_transport_dot.setStyleSheet("font-size: 9px; color: #71717A;")
+        self.lbl_transport = QLabel("Initializing")
         self.lbl_transport.setObjectName("MonoLabel")
-        self.lbl_transport.setWordWrap(True)
         transport_row.addWidget(self.lbl_transport_dot)
-        transport_row.addWidget(self.lbl_transport, 1)
-        sb_lay.addLayout(transport_row)
+        transport_row.addWidget(self.lbl_transport)
+        status_col.addWidget(self.lbl_sidebar_model)
+        status_col.addLayout(transport_row)
+        tb_lay.addLayout(status_col)
 
-        shell.addWidget(self.sidebar)
+        shell.addWidget(self.topbar)
 
         # Stacked Pages
         self.pages = QStackedWidget()
         self.overview_page = OverviewPage(self._on_power_mode, self._on_setup_pkexec)
         self.perf_page = PerformanceFansPage(self._on_power_mode, self._on_fan_mode)
         self.lighting_page = LightingPage(self.adapter, self._show_error)
-        self.settings_page = SystemSettingsPage(self._on_toggle, self._on_gpu_mode, self._on_setting_value)
+        self.settings_page = SystemSettingsPage(
+            self._on_toggle, self._on_gpu_mode, self._on_setting_value, self._on_appearance_changed
+        )
         self.diag_page = DiagnosticsPage()
 
         for page in (
@@ -4786,26 +5471,52 @@ class PredatorSenseWindow(QMainWindow):
         self._refresh_nav_icons()
         fade_in_widget(self.pages.currentWidget(), duration_ms=170)
 
+    def _effective_accent(self, series: Optional[str] = None) -> str:
+        s = series or self._current_series or "predator"
+        prefs = load_ui_prefs()
+        ov = prefs.get("accent_color")
+        if isinstance(ov, str) and QColor(ov).isValid():
+            return ov
+        return SERIES_ACCENTS.get(s, SERIES_ACCENTS["predator"])["accent"]
+
     def _refresh_nav_icons(self) -> None:
-        series = self._current_series or "predator"
-        accent = SERIES_ACCENTS[series]["accent"]
+        accent = self._effective_accent()
         active_idx = self.pages.currentIndex()
         for idx, (btn, icon_name) in enumerate(self.nav_buttons):
             color = accent if idx == active_idx else "#8E8E98"
-            btn.setIcon(load_svg_icon(icon_name, size=18, color=color))
+            btn.setIcon(load_svg_icon(icon_name, size=16, color=color))
+            if isinstance(btn, ChamferedTabButton):
+                btn.set_accent(accent)
 
-    def _apply_series_theme(self, series: str) -> None:
-        if series == self._current_series:
+    def _on_appearance_changed(self) -> None:
+        self._apply_series_theme(self._current_series or "predator", force=True)
+        self.refresh_status()
+
+    def _apply_series_theme(self, series: str, force: bool = False) -> None:
+        if series == self._current_series and not force:
             return
         self._current_series = series
+        prefs = load_ui_prefs()
+        global _ANIMATIONS_ENABLED
+        _ANIMATIONS_ENABLED = bool(prefs.get("animations_enabled", True))
         palette = SERIES_ACCENTS.get(series, SERIES_ACCENTS["predator"])
         self.lbl_series_badge.setText(palette["label"])
-        qss = build_stylesheet(series)
+        qss = build_stylesheet(
+            series,
+            accent_override=prefs.get("accent_color"),
+            surface_style=str(prefs.get("surface_style", "true_black")),
+            density=str(prefs.get("density", "comfortable")),
+        )
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(qss)
         else:
             self.setStyleSheet(qss)
+        accent = self._effective_accent(series)
+        for chk in self.settings_page._checkboxes.values():
+            chk.set_accent(accent)
+        self.settings_page.chk_predator_key.set_accent(accent)
+        self.settings_page.chk_ui_animations.set_accent(accent)
         self._refresh_nav_icons()
 
     def _show_error(self, exc: Exception) -> None:
@@ -4897,7 +5608,7 @@ class PredatorSenseWindow(QMainWindow):
     def refresh_status(self) -> None:
         snap = self.adapter.get_snapshot()
         self._apply_series_theme(snap.series)
-        accent = SERIES_ACCENTS[snap.series]["accent"]
+        accent = self._effective_accent(snap.series)
 
         self.setWindowTitle(f"PredatorSense — {snap.product_name}")
         self.lbl_sidebar_model.setText(snap.product_name)

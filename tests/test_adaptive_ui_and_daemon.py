@@ -393,6 +393,45 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
         self.assertFalse(lp._ambient_active)
         win.close()
 
+    def test_predatorsense_restyle_and_ui_customizability(self) -> None:
+        from predatorsense.gui import (
+            ChamferedModeButton,
+            ChamferedTabButton,
+            HexPillButton,
+            PredatorSenseWindow,
+            RadialArcGauge,
+            load_ui_prefs,
+        )
+
+        prefs_file = self.root / "ui_prefs.json"
+        with patch.dict(os.environ, {"PREDATORSENSE_UI_PREFS": str(prefs_file)}):
+            _create_dmi(self.sys, "Predator PH16-72")
+            c = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), prefer_daemon=False)
+            win = PredatorSenseWindow(backend=c, sysfs_root=str(self.sys), auto_start=False)
+
+            # Topbar & PredatorSense 5.x custom widgets
+            self.assertIsInstance(win.nav_buttons[0][0], ChamferedTabButton)
+            self.assertIsInstance(win.overview_page.tile_cpu.gauge, RadialArcGauge)
+            self.assertIsInstance(win.perf_page.fan_buttons["auto"], HexPillButton)
+            self.assertTrue(any(isinstance(b, ChamferedModeButton) for b in win.overview_page._power_buttons.values()))
+
+            # Card reordering persisted to ui_prefs.json
+            win.overview_page.btn_customize_layout.setChecked(True)
+            self.assertFalse(win.overview_page.btn_reset_layout.isHidden())
+            win.overview_page.telem_card.btn_move_down.click()
+            saved = load_ui_prefs()
+            self.assertEqual(saved["card_orders"]["overview"][0], "power")
+            win.overview_page.btn_reset_layout.click()
+            self.assertNotIn("overview", load_ui_prefs()["card_orders"])
+
+            # Appearance customization persisted
+            win.settings_page._set_accent_pref("#1EFF96")
+            self.assertEqual(load_ui_prefs()["accent_color"], "#1EFF96")
+            self.assertEqual(win._effective_accent(), "#1EFF96")
+            win.settings_page._reset_appearance()
+            self.assertIsNone(load_ui_prefs()["accent_color"])
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
