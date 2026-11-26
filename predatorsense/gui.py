@@ -170,25 +170,25 @@ FAN_LABELS: Dict[str, str] = {
 }
 
 POWER_MODE_DESCRIPTIONS: Dict[str, str] = {
-    "eco": "Lowest CPU/GPU power ceiling for battery runtime",
-    "quiet": "Reduced power limits and low-RPM fan curve",
-    "silent": "Reduced power limits and low-RPM fan curve",
-    "balanced": "Standard thermal envelope and adaptive fan curve",
-    "normal": "Standard thermal envelope and adaptive fan curve",
-    "default": "Standard thermal envelope and adaptive fan curve",
-    "extreme": "Elevated sustained TDP/TGP and higher fan targets",
-    "performance": "Elevated sustained TDP/TGP and higher fan targets",
-    "turbo": "Maximum firmware power limits, fan curve, and GPU OC offsets (AC power recommended)",
+    "eco": "Maximum battery life — lowest power use and quietest fans",
+    "quiet": "Whisper-quiet fans and lower heat for light work",
+    "silent": "Whisper-quiet fans and lower heat for light work",
+    "balanced": "Smart balance of performance, noise, and battery life",
+    "normal": "Smart balance of performance, noise, and battery life",
+    "default": "Smart balance of performance, noise, and battery life",
+    "extreme": "High performance for gaming and heavy workloads",
+    "performance": "High performance for gaming and heavy workloads",
+    "turbo": "Maximum CPU/GPU performance and fan cooling (plug in charger)",
 }
 
 TOGGLE_LABELS: List[Tuple[str, str, str]] = [
-    ("battery_charge_limit", "80% Battery Charge Limit", "Caps charge_control_end_threshold at 80% to limit cell wear"),
-    ("lcd_overdrive", "LCD Overdrive", "Reduces panel pixel response time via APGe/WMI"),
-    ("kbd_timeout_30s", "30s Backlight Timeout", "Turns off keyboard backlight after 30 seconds of idle"),
-    ("win_key_lock", "Win / Menu Key Lock", "Disables Super/Windows key during gaming via EC/HID"),
-    ("boot_sound_logo", "Boot Sound & Logo", "Configures BIOS POST chime and boot logo mode"),
-    ("usb_charging", "USB Power-Off Charging", "Keeps powered USB port active while laptop is off or suspended"),
-    ("turbo_led", "Turbo Key LED", "Controls the dedicated Turbo/Mode hotkey indicator LED"),
+    ("battery_charge_limit", "80% Battery Charge Limit", "Stops charging at 80% to extend long-term battery health"),
+    ("lcd_overdrive", "LCD Overdrive", "Speeds up screen pixel response to reduce motion blur in games"),
+    ("kbd_timeout_30s", "Auto-Dim Keyboard Backlight", "Turns off keyboard lighting automatically after 30 seconds of idle"),
+    ("win_key_lock", "Disable Windows / Super Key", "Prevents accidental Start menu or desktop switches while gaming"),
+    ("boot_sound_logo", "Startup Sound & Logo", "Choose whether the Predator startup sound and logo play on power-on"),
+    ("usb_charging", "Power-Off USB Charging", "Lets you charge phones and accessories via USB even when the laptop is off"),
+    ("turbo_led", "Turbo Button Light", "Controls the indicator light on the dedicated Turbo / Mode key"),
 ]
 
 GPU_MODE_CHOICES: List[Tuple[int, str]] = [
@@ -558,16 +558,16 @@ QLabel#SectionTitle {{
     font-size: 11px;
     font-weight: 800;
     letter-spacing: 1.4px;
-    color: #C0C0C0;
+    color: #CBD5E1;
 }}
 QLabel#MutedText {{
     font-size: 12px;
-    color: #A1A1AA;
+    color: #B0BAC5;
 }}
 QLabel#MonoLabel {{
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
-    font-size: 12px;
-    color: #E4E4E7;
+    font-size: 13px;
+    color: #F1F5F9;
 }}
 QLabel#MetricValue {{
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
@@ -1756,27 +1756,25 @@ class GuiBackendAdapter:
         writable = daemon_conn or (driver_loaded and wmi_writable)
 
         if daemon_conn:
-            t_label = f"predatorsensed ({'D-Bus' if transport == 'dbus' else 'Unix socket'})"
+            t_label = "Service Connected"
         elif driver_loaded and wmi_writable:
-            t_label = "predator_sense sysfs (RW)"
+            t_label = "Direct Control"
         elif driver_loaded:
-            t_label = "predator_sense sysfs (Read-Only)"
+            t_label = "Read-Only Mode"
         else:
             t_label = "Driver Offline"
 
         remediation: Optional[str] = None
         if not driver_loaded:
             remediation = (
-                "The `predator_sense` WMI kernel module is not loaded. "
-                "Install the DKMS driver and service with `sudo ./install.sh` "
-                "(or `sudo ./install.sh --host-only` for Flatpak)."
+                "The PredatorSense hardware driver is not loaded yet. "
+                "Run `sudo ./install.sh` to install and enable hardware controls."
             )
         elif not writable:
             _, _, svc_cmd = _detect_init_system()
             remediation = (
-                "WMI sysfs controls are read-only for this user. "
-                f"Enable `predatorsensed` (`{svc_cmd}`) "
-                "or run `sudo ./install.sh` to apply udev permissions."
+                "Hardware controls are currently read-only. "
+                f"Start the background service (`{svc_cmd}`) or click Enable Service."
             )
 
         # Fans
@@ -2855,7 +2853,7 @@ class TelemetryTile(QFrame):
         self.sub_lbl.setVisible(bool(subtitle))
         dot_col = bar_color or value_color or (self._accent if value != "--" else "#3F3F46")
         self.status_dot.setStyleSheet(f"font-size: 9px; color: {dot_col};")
-        short_val = value.replace(" RPM", "").replace("Suspended (RTD3)", "RTD3")
+        short_val = value.replace(" RPM", "").replace("Sleeping", "IDLE")
         self.gauge.set_value(progress if progress is not None else 0.0, short_val, bar_color or value_color or self._accent)
 
 
@@ -3019,8 +3017,8 @@ class OverviewPage(QWidget):
         self.telem_grid = QGridLayout()
         self.telem_grid.setSpacing(10)
         self.tile_cpu = TelemetryTile("CPU Temp", "status-cpu.svg", self._accent)
-        self.tile_gpu = TelemetryTile("dGPU Temp", "status-gpu.svg", self._accent)
-        self.tile_sys = TelemetryTile("System Temp", "status-cpu.svg", self._accent)
+        self.tile_gpu = TelemetryTile("Graphics (GPU)", "status-gpu.svg", self._accent)
+        self.tile_sys = TelemetryTile("Chassis Temp", "status-cpu.svg", self._accent)
         self.tile_bat = TelemetryTile("Battery", "status-battery.svg", self._accent)
         self.telem_grid.addWidget(self.tile_cpu, 0, 0)
         self.telem_grid.addWidget(self.tile_gpu, 0, 1)
@@ -3045,7 +3043,7 @@ class OverviewPage(QWidget):
         root.addWidget(self.power_card)
 
         # Tabbed Summary Capabilities Card
-        self.summary_card = SectionCard("Detected Hardware Capabilities", card_id="summary")
+        self.summary_card = SectionCard("System & Lighting Summary", card_id="summary")
         self.summary_tabs = QTabWidget()
         _wire_tab_fade(self.summary_tabs)
 
@@ -3110,7 +3108,7 @@ class OverviewPage(QWidget):
             c_col = _temp_color(snap.cpu_temp_c, accent)
             self.tile_cpu.set_reading(
                 f"{snap.cpu_temp_c}°C",
-                "Package sensor",
+                "Processor package",
                 progress=min(1.0, max(0.0, snap.cpu_temp_c / 100.0)),
                 bar_color=c_col,
             )
@@ -3118,12 +3116,12 @@ class OverviewPage(QWidget):
             self.tile_cpu.set_reading("--", "Sensor unavailable")
 
         if snap.gpu_suspended:
-            self.tile_gpu.set_reading("Suspended (RTD3)", "Runtime D3 idle", value_color="#F59E0B", progress=0.05, bar_color="#F59E0B")
+            self.tile_gpu.set_reading("Sleeping", "Power-saving idle", value_color="#F59E0B", progress=0.05, bar_color="#F59E0B")
         elif snap.gpu_temp_c is not None:
             g_col = _temp_color(snap.gpu_temp_c, accent)
             self.tile_gpu.set_reading(
                 f"{snap.gpu_temp_c}°C",
-                "Discrete GPU active",
+                "Dedicated graphics active",
                 progress=min(1.0, max(0.0, snap.gpu_temp_c / 100.0)),
                 bar_color=g_col,
             )
@@ -3135,7 +3133,7 @@ class OverviewPage(QWidget):
             s_col = _temp_color(snap.sys_temp_c, accent)
             self.tile_sys.set_reading(
                 f"{snap.sys_temp_c}°C",
-                "Chassis / EC sensor",
+                "Internal chassis sensor",
                 progress=min(1.0, max(0.0, snap.sys_temp_c / 100.0)),
                 bar_color=s_col,
             )
@@ -3219,26 +3217,26 @@ class OverviewPage(QWidget):
 
         kbd_label = KEYBOARD_MODE_LABELS.get(snap.keyboard_mode, snap.keyboard_mode)
         if snap.perkey_rgb and not snap.perkey_hid_ready:
-            kbd_label += " (USB HID not bound/writable)"
-        lb_label = f"Yes ({snap.lightbar_transport})" if snap.has_lightbar else "None"
+            kbd_label += " (waiting for USB permission)"
+        lb_label = "Supported" if snap.has_lightbar else "None"
         cap_flags: List[str] = []
         if snap.has_magkey:
             cap_flags.append("MagKey")
         if snap.has_dynamic_lighting:
             cap_flags.append("Dynamic Lighting")
         if snap.oc_cpu_supported:
-            cap_flags.append("CPU OC")
+            cap_flags.append("CPU Overclock")
         if snap.gpu_mode_supported:
-            cap_flags.append("GPU MUX")
+            cap_flags.append("GPU Switcher")
         if snap.supports_music_sync:
             cap_flags.append("Music Sync")
 
         hw_rows: List[Tuple[str, str]] = [
-            ("Transport", snap.transport_label),
-            ("Machine Profile", f"{snap.matched_profile or 'Dynamic sysfs probe'} (gen: {snap.generation})"),
+            ("Control Status", snap.transport_label),
+            ("Laptop Model", f"{snap.matched_profile or snap.product_name}"),
             ("Keyboard Lighting", kbd_label),
-            ("Lightbar / Logo", lb_label),
-            ("Lighting Controllers", ", ".join(d.label for d in snap.lighting_devices) if snap.lighting_devices else ("Kernel LED only" if snap.leds_path else "None detected")),
+            ("Chassis Lightbar", lb_label),
+            ("Lighting Devices", ", ".join(d.label for d in snap.lighting_devices) if snap.lighting_devices else ("Standard Backlight" if snap.leds_path else "None detected")),
         ]
         cap_rows: List[Tuple[str, str]] = [
             ("Detected Fans", ", ".join(f.label for f in snap.fans) if snap.fans else "None reported"),
@@ -3317,7 +3315,7 @@ class PerformanceFansPage(QWidget):
         therm_lay.addWidget(self.power_card)
 
         # Fan Control Card
-        self.fan_card = SectionCard("Fan Mode & Speed Control", card_id="fans")
+        self.fan_card = SectionCard("Fan Speed Control", card_id="fans")
         f_btn_row = QHBoxLayout()
         f_btn_row.setSpacing(8)
         self.fan_group = QButtonGroup(self)
@@ -3342,7 +3340,7 @@ class PerformanceFansPage(QWidget):
 
         apply_row = QHBoxLayout()
         apply_row.addStretch()
-        self.btn_apply_fans = QPushButton("Apply Custom Fan Speeds")
+        self.btn_apply_fans = QPushButton("Apply Fan Speeds")
         self.btn_apply_fans.setObjectName("PrimaryBtn")
         self.btn_apply_fans.clicked.connect(lambda: self._handle_fan_mode("custom"))
         apply_row.addWidget(self.btn_apply_fans)
@@ -3356,13 +3354,13 @@ class PerformanceFansPage(QWidget):
             "performance", therm_lay, self._reorder_cards, ["power", "fans"], hdr_row
         )
 
-        # Tab 1: GPU & Overclocking
+        # Tab 1: Graphics & Tuning
         self.tab_oc = QWidget()
         oc_lay = QVBoxLayout(self.tab_oc)
         oc_lay.setContentsMargins(6, 10, 6, 6)
         oc_lay.setSpacing(14)
 
-        self.oc_card = SectionCard("Factory GPU Overclock Offsets ([OC_GPU])")
+        self.oc_card = SectionCard("Graphics & Factory Overclock Profiles")
         self.oc_grid = QGridLayout()
         self.oc_grid.setHorizontalSpacing(24)
         self.oc_grid.setVerticalSpacing(6)
@@ -3370,13 +3368,13 @@ class PerformanceFansPage(QWidget):
         self.oc_card.hide()
         oc_lay.addWidget(self.oc_card)
 
-        self.oc_empty_card = SectionCard("GPU & Overclocking Status")
-        self.lbl_oc_empty = QLabel("No factory GPU/CPU overclock tables exposed on this machine.")
+        self.oc_empty_card = SectionCard("Graphics & Tuning Status")
+        self.lbl_oc_empty = QLabel("Your laptop uses standard factory graphics clocks.")
         self.lbl_oc_empty.setObjectName("MutedText")
         self.oc_empty_card.vbox.addWidget(self.lbl_oc_empty)
         oc_lay.addWidget(self.oc_empty_card)
         oc_lay.addStretch()
-        self.perf_tabs.addTab(self.tab_oc, "GPU && Overclocking")
+        self.perf_tabs.addTab(self.tab_oc, "Graphics && Tuning")
 
     def _handle_fan_mode(self, mode: str) -> None:
         if mode == "custom":
@@ -3552,8 +3550,8 @@ class LightingPage(QWidget):
         root.addLayout(hdr)
 
         # Hardware inventory card
-        self.dev_card = SectionCard("Detected Lighting Hardware")
-        self.lbl_devices = QLabel("Probing lighting interfaces...")
+        self.dev_card = SectionCard("Keyboard & Lightbar")
+        self.lbl_devices = QLabel("Checking lighting hardware...")
         self.lbl_devices.setObjectName("MonoLabel")
         self.lbl_devices.setWordWrap(True)
         self.dev_card.vbox.addWidget(self.lbl_devices)
@@ -3569,7 +3567,7 @@ class LightingPage(QWidget):
         tab_eff_lay.setSpacing(12)
 
         # Kernel Mono Backlight brightness
-        self.kbd_led_card = SectionCard("Keyboard Backlight Brightness (sysfs LED)")
+        self.kbd_led_card = SectionCard("Keyboard Backlight Brightness")
         led_row = QHBoxLayout()
         self.sld_led_bright = QSlider(Qt.Horizontal)
         self.sld_led_bright.setRange(0, 100)
@@ -3697,7 +3695,7 @@ class LightingPage(QWidget):
         self.tab_perkey = QWidget()
         tab_pk_lay = QVBoxLayout(self.tab_perkey)
         tab_pk_lay.setContentsMargins(6, 10, 6, 6)
-        self.perkey_card = SectionCard("Per-Key RGB Matrix Editor (Sunrex 05AF)")
+        self.perkey_card = SectionCard("Per-Key Keyboard Color Editor")
         self.lbl_perkey_status = QLabel("Click any key to paint with the active color, or apply group actions.")
         self.lbl_perkey_status.setObjectName("MutedText")
         self.lbl_perkey_status.setWordWrap(True)
@@ -3740,7 +3738,7 @@ class LightingPage(QWidget):
         self.tab_lightbar = QWidget()
         tab_lb_lay = QVBoxLayout(self.tab_lightbar)
         tab_lb_lay.setContentsMargins(6, 10, 6, 6)
-        self.lb_card = SectionCard("Chassis Lightbar & Logo (EC\\ACPI2 / USB)")
+        self.lb_card = SectionCard("Chassis Lightbar & Logo")
         lb_row = QHBoxLayout()
         lb_row.setSpacing(10)
         lb_row.addWidget(QLabel("Mode:"))
@@ -3796,7 +3794,7 @@ class LightingPage(QWidget):
         self.tab_music = QWidget()
         tab_mus_lay = QVBoxLayout(self.tab_music)
         tab_mus_lay.setContentsMargins(6, 10, 6, 6)
-        self.music_card = SectionCard("Audio & Media Reactive Lighting (20 Hz)")
+        self.music_card = SectionCard("Music & Audio Sync")
         m_top = QHBoxLayout()
         m_top.setSpacing(10)
         self.btn_music_toggle = QPushButton("Start Music Sync")
@@ -3805,8 +3803,8 @@ class LightingPage(QWidget):
         self.btn_music_toggle.clicked.connect(self._toggle_music_sync)
         m_top.addWidget(self.btn_music_toggle)
 
-        cap_status = "Audio backend: parec/pw-record ready" if LinuxAudioMonitor.is_capture_supported() else "Audio capture unavailable (install parec or pw-record); static album art still works"
-        self.lbl_music_status = QLabel(f"Idle  •  {cap_status}")
+        cap_status = "Audio capture ready" if LinuxAudioMonitor.is_capture_supported() else "Install parec or pw-record for live audio sync (album art still works)"
+        self.lbl_music_status = QLabel(f"Ready  •  {cap_status}")
         self.lbl_music_status.setObjectName("MonoLabel")
         self.lbl_music_status.setWordWrap(True)
         m_top.addWidget(self.lbl_music_status, 1)
@@ -3858,7 +3856,7 @@ class LightingPage(QWidget):
         self.sld_m_flash, self.lbl_m_flash = self._make_music_slider(m_sl, 1, "Transient Flash", 0, 100, 20, lambda v: f"{v}%")
         self.sld_m_bright, self.lbl_m_bright = self._make_music_slider(m_sl, 2, "Brightness", 5, 100, 100, lambda v: f"{v}%")
         self.sld_m_sens, self.lbl_m_sens = self._make_music_slider(m_sl, 3, "Beat Sensitivity", 5, 25, 12, lambda v: f"{v/10:.2f}x")
-        self.sld_m_gate, self.lbl_m_gate = self._make_music_slider(m_sl, 4, "Silence Gate (RMS)", 1, 30, 2, lambda v: f"{v*0.0005:.4f}")
+        self.sld_m_gate, self.lbl_m_gate = self._make_music_slider(m_sl, 4, "Quiet Sensitivity", 1, 30, 2, lambda v: f"{v*0.0005:.4f}")
         self.music_card.vbox.addLayout(m_sl)
 
         # 4-Band EQ Gains + EQ Presets + Zone Locks
@@ -3913,22 +3911,22 @@ class LightingPage(QWidget):
         tab_mus_lay.addStretch()
         self._music_tab_idx = self.lighting_tabs.addTab(self.tab_music, "Audio && Media Sync")
 
-        # Ambient Light (M3 Tonal Spot) Tab
+        # Ambient Light (Screen Color Sync / Material You) Tab
         self.tab_ambient = QWidget()
         tab_amb_lay = QVBoxLayout(self.tab_ambient)
         tab_amb_lay.setContentsMargins(6, 10, 6, 6)
-        self.ambient_card = SectionCard("Ambient Light — Material Design 3 Tonal Spot")
+        self.ambient_card = SectionCard("Screen Color Sync (Material You)")
 
         amb_top = QHBoxLayout()
         amb_top.setSpacing(10)
-        self.btn_ambient_toggle = QPushButton("Start Ambient Sync")
+        self.btn_ambient_toggle = QPushButton("Start Screen Sync")
         self.btn_ambient_toggle.setObjectName("PrimaryBtn")
         self.btn_ambient_toggle.setCheckable(True)
         self.btn_ambient_toggle.clicked.connect(self._toggle_ambient_sync)
         amb_top.addWidget(self.btn_ambient_toggle)
 
         self.lbl_ambient_status = QLabel(
-            "Idle  •  Extracts vibrant Seed + M3 Tonal Spot palette from your screen."
+            "Matches your keyboard and lightbar to the dominant colors on your screen."
         )
         self.lbl_ambient_status.setObjectName("MonoLabel")
         self.lbl_ambient_status.setWordWrap(True)
@@ -3996,7 +3994,7 @@ class LightingPage(QWidget):
 
         tab_amb_lay.addWidget(self.ambient_card)
         tab_amb_lay.addStretch()
-        self._ambient_tab_idx = self.lighting_tabs.addTab(self.tab_ambient, "Ambient Light (M3)")
+        self._ambient_tab_idx = self.lighting_tabs.addTab(self.tab_ambient, "Screen Color Sync")
 
         self._refresh_perkey_paint_swatch()
         self._refresh_lb_swatch()
@@ -4444,8 +4442,8 @@ class LightingPage(QWidget):
         self.ambient_sampler.reset()
         if self.btn_ambient_toggle.isChecked():
             self.btn_ambient_toggle.setChecked(False)
-        self.btn_ambient_toggle.setText("Start Ambient Sync")
-        self.lbl_ambient_status.setText("Idle  •  Extracts vibrant Seed + M3 Tonal Spot palette from your screen.")
+        self.btn_ambient_toggle.setText("Start Screen Sync")
+        self.lbl_ambient_status.setText("Matches your keyboard and lightbar to the dominant colors on your screen.")
 
     def _update_ambient_swatches(self, palette: Any) -> None:
         mapping = {
@@ -4647,7 +4645,7 @@ class SystemSettingsPage(QWidget):
         hw_lay.setContentsMargins(6, 10, 6, 6)
         hw_lay.setSpacing(14)
 
-        self.toggles_card = SectionCard("Detected Hardware Utilities", card_id="toggles")
+        self.toggles_card = SectionCard("Laptop Features & Controls", card_id="toggles")
         self.toggles_layout = QVBoxLayout()
         self.toggles_layout.setSpacing(8)
         for key, label, desc in TOGGLE_LABELS:
@@ -4689,14 +4687,14 @@ class SystemSettingsPage(QWidget):
             row.hide()
             self.toggles_layout.addWidget(row)
 
-        self.lbl_no_toggles = QLabel("No optional firmware utilities exposed by the active driver/hardware.")
+        self.lbl_no_toggles = QLabel("No extra laptop hardware toggles are available on this model.")
         self.lbl_no_toggles.setObjectName("MutedText")
         self.toggles_card.vbox.addLayout(self.toggles_layout)
         self.toggles_card.vbox.addWidget(self.lbl_no_toggles)
         hw_lay.addWidget(self.toggles_card)
 
         # GPU Mode card (dynamic)
-        self.gpu_card = SectionCard("Graphics Mode (GPU MUX)", card_id="gpu")
+        self.gpu_card = SectionCard("Graphics Mode (Switch GPU)", card_id="gpu")
         g_row = QHBoxLayout()
         self.cmb_gpu_mode = QComboBox()
         for val, lbl in GPU_MODE_CHOICES:
@@ -5006,7 +5004,7 @@ class DiagnosticsPage(QWidget):
         hdr_txt.setSpacing(2)
         title = QLabel("Diagnostics")
         title.setObjectName("PageTitle")
-        sub = QLabel("Hardware identity, kernel driver health, sysfs interfaces, and exportable report.")
+        sub = QLabel("Laptop identity, service health, and exportable technical details.")
         sub.setObjectName("MutedText")
         hdr_txt.addWidget(title)
         hdr_txt.addWidget(sub)
@@ -5027,10 +5025,10 @@ class DiagnosticsPage(QWidget):
         self.health_row.setSpacing(10)
         self._health_pills: Dict[str, Tuple[QFrame, QLabel, QLabel]] = {}
         for key, title_txt in (
-            ("driver", "Kernel Driver"),
-            ("transport", "Transport"),
-            ("facer", "facer Conflict"),
-            ("smbios", "SMBIOS Type 172"),
+            ("driver", "Hardware Driver"),
+            ("transport", "Control Mode"),
+            ("facer", "Driver Conflict"),
+            ("smbios", "Lighting Profile"),
         ):
             pill = QFrame()
             pill.setObjectName("HealthPill")
@@ -5042,7 +5040,7 @@ class DiagnosticsPage(QWidget):
             txt_col = QVBoxLayout()
             txt_col.setSpacing(1)
             k_lbl = QLabel(title_txt.upper())
-            k_lbl.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: #8E8E98;")
+            k_lbl.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: #B0BAC5;")
             v_lbl = QLabel("--")
             v_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 700;")
             txt_col.addWidget(k_lbl)
@@ -5054,7 +5052,7 @@ class DiagnosticsPage(QWidget):
         root.addLayout(self.health_row)
 
         # Device Identity & Serial / SNID Hero Card
-        self.identity_card = SectionCard("Device Identity & Serial Numbers", object_name="HeroCard")
+        self.identity_card = SectionCard("Laptop Identity & Serial Numbers", object_name="HeroCard")
         serial_row = QHBoxLayout()
         serial_row.setSpacing(12)
 
@@ -5065,7 +5063,7 @@ class DiagnosticsPage(QWidget):
         sn_lay.setContentsMargins(14, 10, 12, 10)
         sn_txt = QVBoxLayout()
         sn_txt.setSpacing(2)
-        sn_hdr = QLabel("SERIAL NUMBER (SMBIOS TYPE 1)")
+        sn_hdr = QLabel("LAPTOP SERIAL NUMBER")
         sn_hdr.setObjectName("SectionTitle")
         self.lbl_serial_val = QLabel("Unavailable")
         self.lbl_serial_val.setObjectName("SerialValue")
@@ -5106,8 +5104,7 @@ class DiagnosticsPage(QWidget):
         self.identity_card.vbox.addLayout(self.ident_grid)
 
         self.lbl_serial_hint = QLabel(
-            "Serial Number & SNID are read from root-only SMBIOS DMI (/sys/class/dmi/id/product_serial). "
-            "Run predatorsensed to display them."
+            "Serial Number and SNID require the background service (predatorsensed) to read protected system info."
         )
         self.lbl_serial_hint.setObjectName("MutedText")
         self.lbl_serial_hint.setWordWrap(True)
@@ -5126,22 +5123,22 @@ class DiagnosticsPage(QWidget):
         sys_lay.setContentsMargins(6, 10, 6, 6)
         sys_lay.setSpacing(12)
 
-        self.perm_card = SectionCard("Sysfs & Device Permissions")
+        self.perm_card = SectionCard("Feature Permissions")
         self.perm_row = QHBoxLayout()
         self.perm_row.setSpacing(8)
         self.perm_card.vbox.addLayout(self.perm_row)
         sys_lay.addWidget(self.perm_card)
 
-        self.diag_card = SectionCard("Kernel Driver, WMI & Hardware Paths")
+        self.diag_card = SectionCard("System & Lighting Summary")
         self.diag_grid = QGridLayout()
         self.diag_grid.setHorizontalSpacing(24)
         self.diag_grid.setVerticalSpacing(8)
         self.diag_card.vbox.addLayout(self.diag_grid)
         sys_lay.addWidget(self.diag_card)
         sys_lay.addStretch()
-        self.diag_tabs.addTab(self.tab_diag_sys, "System && Interfaces")
+        self.diag_tabs.addTab(self.tab_diag_sys, "Overview && Permissions")
 
-        # Tab 1: Raw Report
+        # Tab 1: Technical Details / Raw Report
         self.tab_diag_raw = QWidget()
         raw_lay = QVBoxLayout(self.tab_diag_raw)
         raw_lay.setContentsMargins(6, 10, 6, 6)
@@ -5152,7 +5149,7 @@ class DiagnosticsPage(QWidget):
             "font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 12px;"
         )
         raw_lay.addWidget(self.txt_raw_report)
-        self.diag_tabs.addTab(self.tab_diag_raw, "Raw Report")
+        self.diag_tabs.addTab(self.tab_diag_raw, "Technical Details / Raw Report")
 
     def _copy_report(self) -> None:
         if self._last_report:
@@ -5186,13 +5183,13 @@ class DiagnosticsPage(QWidget):
         # Update Health Strip
         self._set_health(
             "driver",
-            "ONLINE" if snap.driver_loaded else "OFFLINE",
+            "READY" if snap.driver_loaded else "OFFLINE",
             "#10B981" if snap.driver_loaded else "#EF4444",
         )
         if snap.daemon_connected:
-            self._set_health("transport", "DAEMON (RW)", "#10B981")
+            self._set_health("transport", "SERVICE ACTIVE", "#10B981")
         elif snap.writable:
-            self._set_health("transport", "SYSFS (RW)", "#0EA5E9")
+            self._set_health("transport", "DIRECT CONTROL", "#00C8EC")
         elif snap.driver_loaded:
             self._set_health("transport", "READ-ONLY", "#F59E0B")
         else:
@@ -5200,22 +5197,22 @@ class DiagnosticsPage(QWidget):
 
         self._set_health(
             "facer",
-            "CONFLICT" if snap.facer_conflict else "CLEAN",
+            "CONFLICT" if snap.facer_conflict else "NONE",
             "#EF4444" if snap.facer_conflict else "#10B981",
         )
         smbios_val = snap.diagnostics.get("SMBIOS Type 172", "Absent")
         smbios_ok = smbios_val.startswith("Present")
-        self._set_health("smbios", smbios_val.upper() if smbios_ok else "ABSENT", "#10B981" if smbios_ok else "#71717A")
+        self._set_health("smbios", "DETECTED" if smbios_ok else "STANDARD", "#10B981" if smbios_ok else "#94A3B8")
 
         # Update Serial & SNID Hero Badges
         self._serial_text = snap.serial_number or ""
         self._snid_text = snap.snid or ""
-        self.lbl_serial_val.setText(self._serial_text or "Requires root / daemon")
-        self.lbl_serial_val.setStyleSheet("" if self._serial_text else "color: #A1A1AA; font-size: 13px;")
+        self.lbl_serial_val.setText(self._serial_text or "Start service to view")
+        self.lbl_serial_val.setStyleSheet("" if self._serial_text else "color: #B0BAC5; font-size: 13px;")
         self.btn_copy_serial.setEnabled(bool(self._serial_text))
 
         self.lbl_snid_val.setText(self._snid_text or "Unavailable")
-        self.lbl_snid_val.setStyleSheet("" if self._snid_text else "color: #A1A1AA; font-size: 13px;")
+        self.lbl_snid_val.setStyleSheet("" if self._snid_text else "color: #B0BAC5; font-size: 13px;")
         self.btn_copy_snid.setEnabled(bool(self._snid_text))
         self.lbl_serial_hint.setVisible(not bool(self._serial_text))
 
@@ -5228,8 +5225,8 @@ class DiagnosticsPage(QWidget):
                 w.setParent(None)
                 w.deleteLater()
         ident_rows = [
-            ("Vendor / Model", f"{snap.sys_vendor} {snap.product_name}".strip(), "Board / BIOS", f"{snap.board_name} / {snap.bios_version}"),
-            ("Series / Gen", f"{snap.series.upper()} / {snap.generation}", "Matched Profile", str(snap.matched_profile or "Dynamic sysfs probe")),
+            ("Brand & Model", f"{snap.sys_vendor} {snap.product_name}".strip(), "Motherboard / BIOS", f"{snap.board_name} / {snap.bios_version}"),
+            ("Laptop Series", f"{snap.series.upper()}", "Detected Profile", str(snap.matched_profile or snap.product_name)),
         ]
         for r_idx, (k1, v1, k2, v2) in enumerate(ident_rows):
             for c_off, (k, v) in enumerate(((k1, v1), (k2, v2))):
@@ -5243,7 +5240,7 @@ class DiagnosticsPage(QWidget):
         self.ident_grid.setColumnStretch(1, 1)
         self.ident_grid.setColumnStretch(3, 1)
 
-        # Permission Badges
+        # Permission Badges (plain-English labels)
         while self.perm_row.count():
             item = self.perm_row.takeAt(0)
             if item.widget():
@@ -5251,26 +5248,33 @@ class DiagnosticsPage(QWidget):
                 w.hide()
                 w.setParent(None)
                 w.deleteLater()
+        perm_labels = {
+            "wmi": "Power & Features",
+            "pwm": "Fan Speeds",
+            "leds": "Keyboard Light",
+            "hidraw": "Per-Key USB",
+        }
         perm_raw = snap.diagnostics.get("Sysfs Permissions", "")
         if perm_raw:
             for token in perm_raw.split():
                 if "=" in token:
                     pk, pv = token.split("=", 1)
                     ok = pv.lower() == "true"
-                    badge = QLabel(f"{pk.upper()}: {'RW' if ok else 'RO'}")
+                    friendly = perm_labels.get(pk.lower(), pk.upper())
+                    badge = QLabel(f"{friendly}: {'Ready' if ok else 'Read-Only'}")
                     b_col = "#10B981" if ok else "#F59E0B"
                     badge.setStyleSheet(
-                        f"background-color: #111115; color: {b_col}; border: 1px solid {b_col}; "
-                        "border-radius: 4px; padding: 4px 10px; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;"
+                        f"background-color: #0A1016; color: {b_col}; border: 1px solid {b_col}; "
+                        "border-radius: 3px; padding: 4px 10px; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;"
                     )
                     self.perm_row.addWidget(badge)
         else:
-            lbl_np = QLabel("Permission details unavailable in legacy mode.")
+            lbl_np = QLabel("Permission details unavailable.")
             lbl_np.setObjectName("MutedText")
             self.perm_row.addWidget(lbl_np)
         self.perm_row.addStretch()
 
-        # Interfaces Grid & Raw Report
+        # Plain-English Summary Grid + Full Technical Raw Report
         while self.diag_grid.count():
             item = self.diag_grid.takeAt(0)
             if item.widget():
@@ -5279,13 +5283,15 @@ class DiagnosticsPage(QWidget):
                 w.setParent(None)
                 w.deleteLater()
 
-        skip_keys = {"Vendor / Model", "Board / BIOS", "Serial Number", "SNID", "Sysfs Permissions"}
-        lines: List[str] = []
-        row_idx = 0
-        for key, val in snap.diagnostics.items():
-            lines.append(f"{key}: {val}")
-            if key in skip_keys:
-                continue
+        lines = [f"{key}: {val}" for key, val in snap.diagnostics.items()]
+        friendly_rows = [
+            ("Hardware Driver", "Loaded and active" if snap.driver_loaded else "Not loaded"),
+            ("Control Status", snap.transport_label),
+            ("Keyboard Lighting", KEYBOARD_MODE_LABELS.get(snap.keyboard_mode, snap.keyboard_mode)),
+            ("Chassis Lightbar", "Supported" if snap.has_lightbar else "None"),
+            ("Detected Fans", ", ".join(f.label for f in snap.fans) if snap.fans else "None"),
+        ]
+        for row_idx, (key, val) in enumerate(friendly_rows):
             kl = QLabel(key)
             kl.setObjectName("MutedText")
             vl = QLabel(val)
@@ -5294,7 +5300,6 @@ class DiagnosticsPage(QWidget):
             vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.diag_grid.addWidget(kl, row_idx, 0)
             self.diag_grid.addWidget(vl, row_idx, 1)
-            row_idx += 1
         self.diag_grid.setColumnStretch(1, 1)
         self._last_report = "\n".join(lines)
         self.txt_raw_report.setPlainText(self._last_report)
