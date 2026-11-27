@@ -995,7 +995,13 @@ def _lerp_color(c1: RGBTuple, c2: RGBTuple, t: float) -> RGBTuple:
     if t >= 1.0:
         return c2
     inv = 1.0 - t
-    return (int(c1[0] * inv + c2[0] * t), int(c1[1] * inv + c2[1] * t), int(c1[2] * inv + c2[2] * t))
+    out: List[int] = []
+    for i in range(3):
+        if abs(c2[i] - c1[i]) <= 2:
+            out.append(c2[i])
+        else:
+            out.append(max(0, min(255, round(c1[i] * inv + c2[i] * t))))
+    return (out[0], out[1], out[2])
 
 
 def _enhance_rgb_for_leds(r: int, g: int, b: int) -> RGBTuple:
@@ -1283,6 +1289,14 @@ class LinuxMprisMonitor:
     @classmethod
     def _score_player(cls, bus_name: str, status: str, title: str, art_url: str) -> int:
         if not title:
+            if status == "Playing" and art_url:
+                low = bus_name.lower()
+                score = 120
+                if any(p in low for p in cls._DEDICATED_PLAYERS):
+                    score += 20
+                if "playerctld" in low:
+                    score -= 5
+                return score
             return -1
         low = bus_name.lower()
         score = 200 if status == "Playing" else (40 if status == "Paused" else 10)
@@ -1319,7 +1333,57 @@ class LinuxMprisMonitor:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _resolve_candidates(self, candidates: List[Tuple[int, str, str, str]]) -> Tuple[str, Optional[List[RGBTuple]]]:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        _sc, track_lbl, art_url, _status = candidates[0]
+        if not art_url:
+            for _sc2, _lbl2, alt_art, alt_st in candidates[1:]:
+                if alt_art and alt_st == "Playing":
+                    art_url = alt_art
+                    break
+        self._last_track = track_lbl
+        if art_url:
+            self._last_art_url = art_url
+            with self._cache_lock:
+                cached = self._art_cache.get(art_url)
+            if cached is not None:
+                self._last_palette = cached
+                return track_lbl, cached
+            if art_url.startswith(("http://", "https://")):
+                self._fetch_art_async(art_url)
+                return track_lbl, self._last_palette
+            pal = self._extract_palette(art_url)
+            if pal is not None:
+                self._last_palette = pal
+            return track_lbl, pal
+        return track_lbl, self._last_palette
+
+    def _poll_playerctl(self) -> List[Tuple[int, str, str, str]]:
+        candidates: List[Tuple[int, str, str, str]] = []
+        pctl = shutil.which("playerctl")
+        if not pctl:
+            return candidates
+        try:
+            out = subprocess.check_output(
+                [pctl, "-a", "metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}"],
+                text=True,
+                timeout=0.5,
+            )
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) < 4:
+                    continue
+                status, title, artist, art_url = (p.strip() for p in parts[:4])
+                sc = self._score_player("playerctl", status, title, art_url)
+                if sc >= 0:
+                    track_lbl = f"{title} — {artist}".strip(" —") if title else "Playing Media"
+                    candidates.append((sc, track_lbl, art_url, status))
+        except Exception:
+            pass
+        return candidates
+
     def poll_now_playing(self) -> Tuple[str, Optional[List[RGBTuple]]]:
+        candidates: List[Tuple[int, str, str, str]] = []
         try:
             from gi.repository import Gio, GLib
 
@@ -1336,7 +1400,6 @@ class LinuxMprisMonitor:
                 None,
             )
             names = [n for n in names_v.unpack()[0] if n.startswith("org.mpris.MediaPlayer2.")]
-            candidates: List[Tuple[int, str, str, str]] = []
             for bus_name in names:
                 try:
                     props = conn.call_sync(
@@ -1360,35 +1423,17 @@ class LinuxMprisMonitor:
                 art_url = str(meta.get("mpris:artUrl") or "").strip()
                 sc = self._score_player(bus_name, status, title, art_url)
                 if sc >= 0:
-                    track_lbl = f"{title} — {artist}".strip(" —")
+                    if title:
+                        track_lbl = f"{title} — {artist}".strip(" —")
+                    else:
+                        url_path = urllib.parse.urlparse(str(meta.get("xesam:url") or "")).path
+                        track_lbl = os.path.basename(url_path) or "Playing Media"
                     candidates.append((sc, track_lbl, art_url, status))
-
-            if candidates:
-                candidates.sort(key=lambda item: item[0], reverse=True)
-                _sc, track_lbl, art_url, _status = candidates[0]
-                if not art_url:
-                    for _sc2, _lbl2, alt_art, alt_st in candidates[1:]:
-                        if alt_art and alt_st == "Playing":
-                            art_url = alt_art
-                            break
-                self._last_track = track_lbl
-                if art_url:
-                    self._last_art_url = art_url
-                    with self._cache_lock:
-                        cached = self._art_cache.get(art_url)
-                    if cached is not None:
-                        self._last_palette = cached
-                        return track_lbl, cached
-                    if art_url.startswith(("http://", "https://")):
-                        self._fetch_art_async(art_url)
-                        return track_lbl, self._last_palette
-                    pal = self._extract_palette(art_url)
-                    if pal is not None:
-                        self._last_palette = pal
-                    return track_lbl, pal
-                return track_lbl, self._last_palette
         except Exception:
-            pass
+            candidates = self._poll_playerctl()
+
+        if candidates:
+            return self._resolve_candidates(candidates)
         return self._last_track, None
 
     @staticmethod

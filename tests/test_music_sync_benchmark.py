@@ -399,6 +399,227 @@ class MusicSyncBenchmarkTests(unittest.TestCase):
             lp.stop_music_sync()
             win.close()
 
+    def test_async_http_first_tick_and_crossfade_convergence(self) -> None:
+        """Benchmark async HTTP first-tick pickup latency and verify Static Album Art cross-fade reaches exact target."""
+        buf = io.BytesIO()
+        _make_synthetic_cover("dark_with_accent", (200, 200), accent1=(255, 60, 0)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        def delayed_urlopen(req, timeout=2.5):
+            time.sleep(0.12)
+            resp = MagicMock()
+            resp.read.return_value = png_bytes
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        with tempfile.TemporaryDirectory() as td:
+            sys_dir = os.path.join(td, "sys")
+            dev_dir = os.path.join(td, "dev")
+            os.makedirs(sys_dir, exist_ok=True)
+            os.makedirs(dev_dir, exist_ok=True)
+            client = BackendClient(sysfs_root=sys_dir, dev_root=dev_dir, prefer_daemon=False)
+            win = PredatorSenseWindow(backend=client, sysfs_root=sys_dir, auto_start=False)
+            lp = win.lighting_page
+            lp._snap = GuiSnapshot(keyboard_mode="4zone", zone_count=4, has_kbd_rgb=True, writable=True)
+            lp.adapter = MagicMock()
+            lp.audio_monitor = MagicMock()
+            lp.audio_monitor.start.return_value = True
+            lp.audio_monitor.get_state.return_value = AudioFrameState()
+
+            mon = lp.mpris_monitor
+            mon._art_cache.clear()
+            mon._last_palette = None
+            mon._last_art_url = ""
+
+            lp.cmb_music_mode.setCurrentIndex(lp.cmb_music_mode.findData("Static Album Art"))
+            lp.cmb_music_theme.setCurrentIndex(lp.cmb_music_theme.findData("Auto (Album Cover)"))
+            lp._toggle_music_sync(True)
+
+            # Simulate D-Bus returning a fresh Spotify/CDN https:// URL on tick 1
+            http_url = "https://i.scdn.co/image/ab67616d0000b273_bench_test"
+
+            class _FakeVariant:
+                def __init__(self, val):
+                    self._v = val
+
+                def unpack(self):
+                    return self._v
+
+            class _FakeConn:
+                def call_sync(self, bus_name, obj_path, iface, method, params, reply_type, flags, timeout, cancellable):
+                    if method == "ListNames":
+                        return _FakeVariant((["org.mpris.MediaPlayer2.spotify"],))
+                    return _FakeVariant(({
+                        "PlaybackStatus": "Playing",
+                        "Metadata": {
+                            "xesam:title": "Async Track",
+                            "xesam:artist": ["Bench Artist"],
+                            "mpris:artUrl": http_url,
+                        },
+                    },))
+
+            fake_gio = MagicMock()
+            fake_gio.bus_get_sync.return_value = _FakeConn()
+            fake_glib = MagicMock()
+
+            with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=fake_gio, GLib=fake_glib)}), \
+                 patch("urllib.request.urlopen", side_effect=delayed_urlopen):
+                lp._music_last_mpris = 0.0
+                t_start = time.monotonic()
+                lp._tick_music_sync()  # Tick 1: spawns _fetch_art_async, returns None
+                pickup_ms = None
+                # Simulate 20 Hz ticks for up to 1.0s (before the 1.5s MPRIS re-poll!)
+                for _ in range(25):
+                    time.sleep(0.05)
+                    lp._tick_music_sync()
+                    if getattr(lp, "_music_album_palette", None) is not None and pickup_ms is None:
+                        pickup_ms = (time.monotonic() - t_start) * 1000.0
+                        break
+
+                self.assertIsNotNone(pickup_ms, "Async HTTP palette was not picked up via get_cached_palette() between 1.5s polls")
+                self.assertLess(pickup_ms, 500.0, f"Async HTTP pickup took too long: {pickup_ms:.1f} ms")
+
+                # Verify cross-fade converges to exact target palette (not stuck 1-3 units below due to int() truncation)
+                for _ in range(50):
+                    lp._music_last_tick = time.monotonic() - 0.05
+                    lp._tick_music_sync()
+                self.assertEqual(
+                    lp._music_last_zones,
+                    lp._music_album_palette,
+                    f"Cross-fade failed to converge to exact palette: got {lp._music_last_zones}, expected {lp._music_album_palette}",
+                )
+
+            lp.stop_music_sync()
+            win.close()
+
+    def test_mpris_quirks_dbus_errors_empty_title_webp_and_gi_fallback(self) -> None:
+        """Test MPRIS D-Bus quirks: buggy player DBusError, empty title with artUrl, extensionless WebP, and missing gi fallback."""
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Extensionless Chromium-style temp file (WebP)
+            webp_path = os.path.join(td, ".org.chromium.Chromium.tmp123")
+            _make_synthetic_cover("split_tone", (128, 128), accent1=(0, 220, 255), accent2=(255, 40, 120)).save(
+                webp_path, format="WEBP"
+            )
+            mon = LinuxMprisMonitor()
+            pal_webp = mon._extract_palette(f"file://{webp_path}")
+            self.assertIsNotNone(pal_webp, "Failed to extract palette from extensionless WebP temp file")
+            self.assertEqual(len(pal_webp), 4)
+
+            # 2. Buggy player raising DBusError + browser with empty xesam:title but Playing + artUrl
+            class _FakeVariant:
+                def __init__(self, val):
+                    self._v = val
+
+                def unpack(self):
+                    return self._v
+
+            class _QuirkyConn:
+                def call_sync(self, bus_name, obj_path, iface, method, params, reply_type, flags, timeout, cancellable):
+                    if method == "ListNames":
+                        return _FakeVariant(([
+                            "org.mpris.MediaPlayer2.buggy_player",
+                            "org.mpris.MediaPlayer2.chromium.instance123",
+                        ],))
+                    if "buggy_player" in bus_name:
+                        raise RuntimeError("org.freedesktop.DBus.Error.NoReply")
+                    return _FakeVariant(({
+                        "PlaybackStatus": "Playing",
+                        "Metadata": {
+                            "xesam:title": "",
+                            "xesam:artist": [],
+                            "xesam:url": "https://music.youtube.com/watch?v=abc",
+                            "mpris:artUrl": f"file://{webp_path}",
+                        },
+                    },))
+
+            fake_gio = MagicMock()
+            fake_gio.bus_get_sync.return_value = _QuirkyConn()
+            fake_glib = MagicMock()
+            with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=fake_gio, GLib=fake_glib)}):
+                lbl, pal = mon.poll_now_playing()
+                self.assertIsNotNone(
+                    pal,
+                    f"Browser Playing with mpris:artUrl and empty xesam:title was ignored (lbl={lbl!r})",
+                )
+
+            # 3. Missing gi.repository fallback to playerctl CLI
+            mon2 = LinuxMprisMonitor()
+            pctl_out = f"Playing\tTrack From Playerctl\tArtist X\tfile://{webp_path}\n"
+            with patch.dict("sys.modules", {"gi": None, "gi.repository": None}), \
+                 patch("shutil.which", return_value="/usr/bin/playerctl"), \
+                 patch("subprocess.check_output", return_value=pctl_out):
+                lbl2, pal2 = mon2.poll_now_playing()
+                self.assertIsNotNone(
+                    pal2,
+                    f"poll_now_playing failed to fall back to playerctl when gi is unavailable (lbl={lbl2!r})",
+                )
+
+    def test_reactive_and_static_modes_emit_album_colors_to_hardware(self) -> None:
+        """Verify reactive and static modes send album cover colors (not Predator Cyan) to set_rgb_zones & set_perkey_rgb."""
+        album_pal: List[RGBTuple] = [(180, 10, 40), (245, 25, 70), (255, 160, 20), (220, 40, 180)]
+        cyan_pal = MUSIC_THEMES["Predator Cyan"]
+
+        with tempfile.TemporaryDirectory() as td:
+            sys_dir = os.path.join(td, "sys")
+            dev_dir = os.path.join(td, "dev")
+            os.makedirs(sys_dir, exist_ok=True)
+            os.makedirs(dev_dir, exist_ok=True)
+            client = BackendClient(sysfs_root=sys_dir, dev_root=dev_dir, prefer_daemon=False)
+            win = PredatorSenseWindow(backend=client, sysfs_root=sys_dir, auto_start=False)
+            lp = win.lighting_page
+            lp.adapter = MagicMock()
+            lp.audio_monitor = MagicMock()
+            lp.audio_monitor.start.return_value = True
+            lp.audio_monitor.get_state.return_value = AudioFrameState(
+                overall_energy=0.85,
+                smoothed_bands=(0.90, 0.80, 0.70, 0.60),
+                is_beat=True,
+                is_hard_kick=True,
+                beat_strength=0.8,
+                bpm_estimate=128.0,
+                is_silent=False,
+            )
+            lp.mpris_monitor = MagicMock()
+            lp.mpris_monitor.poll_now_playing.return_value = ("Red Album Track", album_pal)
+            lp.mpris_monitor.get_cached_palette.return_value = album_pal
+
+            lp.cmb_music_theme.setCurrentIndex(lp.cmb_music_theme.findData("Auto (Album Cover)"))
+            lp._toggle_music_sync(True)
+
+            # Test 4-zone hardware output across reactive + static modes
+            lp._snap = GuiSnapshot(keyboard_mode="4zone", zone_count=4, has_kbd_rgb=True, writable=True)
+            for mode in ("Dynamic Studio EQ", "Bass WASD & Melodic", "Neon Cyber Wave", "Static Album Art", "Static Album Dominant"):
+                lp.cmb_music_mode.setCurrentIndex(lp.cmb_music_mode.findData(mode))
+                lp._music_last_mpris = 0.0
+                lp._music_last_zones = None
+                lp.adapter.set_rgb_zones.reset_mock()
+                for _ in range(3):
+                    lp._music_last_tick = time.monotonic() - 0.05
+                    lp._tick_music_sync()
+                self.assertTrue(lp.adapter.set_rgb_zones.called, f"{mode} did not call set_rgb_zones")
+                sent_zones = lp.adapter.set_rgb_zones.call_args[0][0]
+                self.assertNotEqual(sent_zones, cyan_pal, f"{mode} stuck on Predator Cyan instead of album palette")
+                # Red channel must dominate over blue in red/orange album palette
+                total_r = sum(c[0] for c in sent_zones)
+                total_b = sum(c[2] for c in sent_zones)
+                self.assertGreater(total_r, total_b, f"{mode} output does not reflect red album palette: {sent_zones}")
+
+            # Test Per-Key RGB hardware output
+            lp._snap = GuiSnapshot(keyboard_mode="per_key", perkey_rgb=True, has_kbd_rgb=True, writable=True)
+            lp.cmb_music_mode.setCurrentIndex(lp.cmb_music_mode.findData("Dynamic Studio EQ"))
+            lp._music_last_zones = None
+            lp.adapter.set_perkey_rgb.reset_mock()
+            lp._music_last_tick = time.monotonic() - 0.05
+            lp._tick_music_sync()
+            self.assertTrue(lp.adapter.set_perkey_rgb.called, "Dynamic Studio EQ did not call set_perkey_rgb")
+            grid = lp.adapter.set_perkey_rgb.call_args[1]["colors"]
+            self.assertEqual(len(grid), 126)
+            self.assertGreater(sum(c[0] for c in grid), sum(c[2] for c in grid))
+
+            lp.stop_music_sync()
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

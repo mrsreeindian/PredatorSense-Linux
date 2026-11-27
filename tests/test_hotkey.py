@@ -76,6 +76,8 @@ class HotkeyTests(unittest.TestCase):
             ok, _msg = set_hotkey_launch_enabled(True)
             self.assertTrue(ok)
             service_text = (Path(tmp) / "systemd/user/predatorsense-hotkey.service").read_text(encoding="utf-8")
+            self.assertIn("WantedBy=default.target", service_text)
+            self.assertIn("Restart=always", service_text)
             self.assertIn(f"PassEnvironment={' '.join(SESSION_ENV_VARS)}", service_text)
             for var in (
                 "DISPLAY",
@@ -179,6 +181,46 @@ class HotkeyTests(unittest.TestCase):
             self.assertEqual(passed_env["XDG_CURRENT_DESKTOP"], "sway")
             self.assertEqual(passed_env["XDG_RUNTIME_DIR"], "/run/user/1000")
             self.assertEqual(passed_env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1000/bus")
+
+
+    def test_launch_or_raise_gui_wakes_existing_socket_and_falls_back_on_stale(self) -> None:
+        import socket as pysocket
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "predatorsense-gui.sock")
+            received = []
+
+            srv = pysocket.socket(pysocket.AF_UNIX, pysocket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(1)
+
+            def _accept_once() -> None:
+                conn, _ = srv.accept()
+                with conn:
+                    received.append(conn.recv(32))
+                    conn.sendall(b"OK\n")
+
+            t = threading.Thread(target=_accept_once, daemon=True)
+            t.start()
+            try:
+                with patch("predatorsense.hotkey.gui_socket_path", return_value=sock_path), patch(
+                    "predatorsense.hotkey.subprocess.Popen"
+                ) as mock_popen:
+                    self.assertTrue(launch_or_raise_gui())
+                    mock_popen.assert_not_called()
+            finally:
+                t.join(timeout=1.0)
+                srv.close()
+
+            self.assertEqual(received, [b"RAISE\n"])
+
+            # Stale socket file still on disk -> falls back to launching GUI
+            with patch("predatorsense.hotkey.gui_socket_path", return_value=sock_path), patch(
+                "predatorsense.hotkey.shutil.which", return_value="/usr/bin/predatorsense-gui"
+            ), patch("predatorsense.hotkey.subprocess.Popen", return_value=MagicMock()) as mock_popen:
+                self.assertTrue(launch_or_raise_gui())
+                mock_popen.assert_called_once()
 
 
 if __name__ == "__main__":

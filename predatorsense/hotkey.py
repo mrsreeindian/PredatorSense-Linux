@@ -47,6 +47,10 @@ SESSION_ENV_VARS = (
 
 def gui_socket_path() -> str:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        candidate = f"/run/user/{os.getuid()}"
+        if os.path.isdir(candidate):
+            runtime_dir = candidate
     if runtime_dir and os.path.isdir(runtime_dir):
         return os.path.join(runtime_dir, "predatorsense-gui.sock")
     return f"/tmp/predatorsense-gui-{os.getuid()}.sock"
@@ -204,11 +208,11 @@ def set_hotkey_launch_enabled(enabled: bool) -> Tuple[bool, str]:
             "Type=simple\n"
             f"PassEnvironment={' '.join(SESSION_ENV_VARS)}\n"
             f"ExecStart={exec_cmd}\n"
-            "Restart=on-failure\n"
+            "Restart=always\n"
             "RestartSec=2\n"
             "\n"
             "[Install]\n"
-            "WantedBy=graphical-session.target\n",
+            "WantedBy=default.target\n",
             encoding="utf-8",
         )
         autostart.parent.mkdir(parents=True, exist_ok=True)
