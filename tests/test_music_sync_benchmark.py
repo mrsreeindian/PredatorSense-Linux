@@ -22,12 +22,16 @@ from PySide6.QtWidgets import QApplication
 from predatorsense.gui import (
     AudioFrameState,
     GuiSnapshot,
-    LinuxMprisMonitor,
     MUSIC_ANIMATION_MODES,
     MUSIC_THEMES,
     MusicAnimationEngine,
     PredatorSenseWindow,
     _enhance_rgb_for_leds,
+)
+from predatorsense.media_sync import (
+    AlbumArtSync,
+    LinuxMprisMonitor,
+    resolve_fallback_art_url,
 )
 from predatorsense.client import BackendClient
 
@@ -619,6 +623,157 @@ class MusicSyncBenchmarkTests(unittest.TestCase):
 
             lp.stop_music_sync()
             win.close()
+
+    def test_youtube_and_spotify_url_fallbacks_and_status(self) -> None:
+        """Verify YouTube/YouTube Music/youtu.be and Spotify oEmbed fallbacks when mpris:artUrl is missing."""
+        self.assertIs(AlbumArtSync, LinuxMprisMonitor)
+        self.assertEqual(
+            resolve_fallback_art_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        )
+        self.assertEqual(
+            resolve_fallback_art_url("https://music.youtube.com/watch?v=abcDEF123&list=RD"),
+            "https://i.ytimg.com/vi/abcDEF123/hqdefault.jpg",
+        )
+        self.assertEqual(
+            resolve_fallback_art_url("https://youtu.be/xyz789_01"),
+            "https://i.ytimg.com/vi/xyz789_01/hqdefault.jpg",
+        )
+        self.assertEqual(
+            resolve_fallback_art_url("spotify:track:2A5hLnRvLa8oF5P544WVmo"),
+            "https://open.spotify.com/track/2A5hLnRvLa8oF5P544WVmo",
+        )
+
+        buf = io.BytesIO()
+        _make_synthetic_cover("split_tone", (128, 128), accent1=(255, 50, 0), accent2=(20, 180, 255)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        ready_palettes: List[List[RGBTuple]] = []
+        mon = LinuxMprisMonitor(on_palette_ready=ready_palettes.append)
+
+        class _FakeVariant:
+            def __init__(self, val):
+                self._v = val
+
+            def unpack(self):
+                return self._v
+
+        class _FallbackConn:
+            def __init__(self, bus_name: str, track_url: str) -> None:
+                self._bus = bus_name
+                self._url = track_url
+                self.signal_sub_called = False
+
+            def signal_subscribe(self, *args):
+                self.signal_sub_called = True
+                return 42
+
+            def call_sync(self, bus_name, obj_path, iface, method, params, reply_type, flags, timeout, cancellable):
+                if method == "ListNames":
+                    return _FakeVariant(([self._bus, "org.mpris.MediaPlayer2.playerctld"],))
+                if "playerctld" in bus_name:
+                    return _FakeVariant(({
+                        "PlaybackStatus": "Playing",
+                        "Metadata": {"xesam:title": "Dup", "mpris:artUrl": ""},
+                    },))
+                return _FakeVariant(({
+                    "PlaybackStatus": "Playing",
+                    "Metadata": {
+                        "xesam:title": "Fallback Song",
+                        "xesam:artist": ["Fallback Artist"],
+                        "xesam:url": self._url,
+                        "mpris:artUrl": "",
+                    },
+                },))
+
+        def _fake_urlopen(req, timeout=4.0):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            resp = MagicMock()
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            if "open.spotify.com/oembed" in url:
+                resp.read.return_value = b'{"thumbnail_url": "https://i.scdn.co/image/oembed_cover_123"}'
+            else:
+                resp.read.return_value = png_bytes
+            return resp
+
+        # 1. YouTube Music in Firefox without mpris:artUrl
+        yt_conn = _FallbackConn("org.mpris.MediaPlayer2.firefox.instance1", "https://music.youtube.com/watch?v=ytTest123")
+        fake_gio = MagicMock()
+        fake_gio.bus_get_sync.return_value = yt_conn
+        with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=fake_gio, GLib=MagicMock())}), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            lbl, pal = mon.poll_now_playing()
+            self.assertTrue(yt_conn.signal_sub_called)
+            self.assertEqual(mon.last_source, "Firefox")
+            self.assertIn("Fetching art", mon.last_art_status)
+            for _ in range(30):
+                if mon.get_cached_palette() is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(mon.get_cached_palette())
+            self.assertEqual(mon.last_art_status, "Firefox • Album art synced")
+            self.assertGreaterEqual(len(ready_palettes), 1)
+
+        # 2. Spotify oEmbed fallback when mpris:artUrl is empty
+        mon2 = LinuxMprisMonitor()
+        sp_conn = _FallbackConn("org.mpris.MediaPlayer2.spotify", "https://open.spotify.com/track/2A5hLnRvLa8oF5P544WVmo")
+        fake_gio.bus_get_sync.return_value = sp_conn
+        with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=fake_gio, GLib=MagicMock())}), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            lbl2, _ = mon2.poll_now_playing()
+            self.assertEqual(lbl2, "Fallback Song — Fallback Artist")
+            self.assertEqual(mon2.last_source, "Spotify")
+            for _ in range(30):
+                if mon2.get_cached_palette() is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(mon2.get_cached_palette())
+            self.assertEqual(mon2.last_art_status, "Spotify • Album art synced")
+
+    def test_async_http_retry_on_transient_failure(self) -> None:
+        """Verify transient HTTP failures are NOT cached permanently and succeed on retry."""
+        buf = io.BytesIO()
+        _make_synthetic_cover("dark_with_accent", (128, 128), accent1=(0, 220, 255)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        attempts = {"count": 0}
+
+        def _flaky_urlopen(req, timeout=4.0):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise TimeoutError("timed out")
+            resp = MagicMock()
+            resp.read.return_value = png_bytes
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        mon = LinuxMprisMonitor()
+        url = "https://i.scdn.co/image/transient_retry_test"
+        mon.last_source = "Spotify"
+        mon._last_art_url = url
+
+        with patch("urllib.request.urlopen", side_effect=_flaky_urlopen):
+            mon._fetch_art_async(url)
+            for _ in range(30):
+                if url not in mon._pending_urls:
+                    break
+                time.sleep(0.02)
+            self.assertIsNone(mon.get_cached_palette())
+            self.assertIn(url, mon._failed_urls)
+            self.assertIn("retrying", mon.last_art_status)
+
+            # Fast-forward backoff window and retry
+            mon._failed_urls[url] = (1, time.monotonic() - 0.1)
+            mon._fetch_art_async(url)
+            for _ in range(30):
+                if mon.get_cached_palette() is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(mon.get_cached_palette())
+            self.assertEqual(mon.last_art_status, "Spotify • Album art synced")
+            self.assertEqual(attempts["count"], 2)
 
 
 if __name__ == "__main__":
