@@ -477,7 +477,8 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
             win.closeEvent(ev2)
             self.assertTrue(ev2.isAccepted())
 
-            # Login autostart toggle writes XDG autostart .desktop
+            # Login autostart toggle writes XDG autostart .desktop (ensure clean start even if /etc/xdg/autostart exists)
+            win.settings_page.chk_login_autostart.setChecked(False)
             win.settings_page.chk_login_autostart.setChecked(True)
             desktop_path = user_autostart_desktop_path()
             self.assertTrue(desktop_path.is_file())
@@ -492,6 +493,47 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
 
             win._force_quit = True
             win.close()
+
+    def test_mpris_multi_player_priority_and_user_agent_fetch(self) -> None:
+        import io
+        from PIL import Image
+        from predatorsense.gui import LinuxMprisMonitor
+
+        # 1. Player scoring: Playing+art > Playing(no art) > Paused+art; dedicated player > browser
+        sc_browser_no_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.chromium.instance1", "Playing", "Tab", "")
+        sc_spotify_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.spotify", "Playing", "Song", "https://i.scdn.co/img.jpg")
+        sc_paused_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.vlc", "Paused", "Track", "file:///tmp/a.png")
+        sc_browser_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.firefox.instance2", "Playing", "YT", "https://i.ytimg.com/vi/x/hq.jpg")
+        self.assertGreater(sc_spotify_art, sc_browser_art)
+        self.assertGreater(sc_browser_art, sc_browser_no_art)
+        self.assertGreater(sc_browser_no_art, sc_paused_art)
+
+        # 2. HTTP(S) extraction sends User-Agent header and decodes cleanly
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (255, 40, 120)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        captured_headers: dict = {}
+
+        class _Resp:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+            def read(self) -> bytes:
+                return self._data
+            def __enter__(self) -> "_Resp":
+                return self
+            def __exit__(self, *args: object) -> None:
+                pass
+
+        def _fake_urlopen(req, timeout=2.5):  # noqa: ANN001
+            captured_headers.update(dict(req.header_items()))
+            return _Resp(png_bytes)
+
+        mon = LinuxMprisMonitor()
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            pal = mon._extract_palette("https://i.scdn.co/image/test_cover")
+        self.assertIsNotNone(pal)
+        self.assertEqual(len(pal), 4)
+        self.assertEqual(captured_headers.get("User-agent"), "Mozilla/5.0")
 
 
 if __name__ == "__main__":

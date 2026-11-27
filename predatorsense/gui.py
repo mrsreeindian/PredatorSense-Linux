@@ -43,6 +43,7 @@ from PySide6.QtGui import (
     QFont,
     QGuiApplication,
     QIcon,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -1256,9 +1257,67 @@ class LinuxAudioMonitor:
 class LinuxMprisMonitor:
     """Query active MPRIS2 media players over session D-Bus and extract 4-zone album palettes."""
 
+    _DEDICATED_PLAYERS = (
+        "spotify",
+        "spicetify",
+        "cider",
+        "vlc",
+        "mpv",
+        "rhythmbox",
+        "strawberry",
+        "elisa",
+        "amberol",
+        "lollypop",
+        "deadbeef",
+        "audacious",
+    )
+
     def __init__(self) -> None:
         self._art_cache: "OrderedDict[str, List[RGBTuple]]" = OrderedDict()
+        self._pending_urls: set[str] = set()
+        self._cache_lock = threading.Lock()
         self._last_track = "No Media Playing"
+        self._last_art_url = ""
+        self._last_palette: Optional[List[RGBTuple]] = None
+
+    @classmethod
+    def _score_player(cls, bus_name: str, status: str, title: str, art_url: str) -> int:
+        if not title:
+            return -1
+        low = bus_name.lower()
+        score = 200 if status == "Playing" else (40 if status == "Paused" else 10)
+        if art_url:
+            score += 50
+        if any(p in low for p in cls._DEDICATED_PLAYERS):
+            score += 20
+        if "playerctld" in low:
+            score -= 5
+        return score
+
+    def get_cached_palette(self) -> Optional[List[RGBTuple]]:
+        if not self._last_art_url:
+            return None
+        with self._cache_lock:
+            pal = self._art_cache.get(self._last_art_url)
+            if pal is not None:
+                self._art_cache.move_to_end(self._last_art_url)
+                self._last_palette = pal
+            return pal
+
+    def _fetch_art_async(self, art_url: str) -> None:
+        with self._cache_lock:
+            if art_url in self._art_cache or art_url in self._pending_urls:
+                return
+            self._pending_urls.add(art_url)
+
+        def _worker() -> None:
+            try:
+                self._extract_palette(art_url)
+            finally:
+                with self._cache_lock:
+                    self._pending_urls.discard(art_url)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def poll_now_playing(self) -> Tuple[str, Optional[List[RGBTuple]]]:
         try:
@@ -1277,29 +1336,57 @@ class LinuxMprisMonitor:
                 None,
             )
             names = [n for n in names_v.unpack()[0] if n.startswith("org.mpris.MediaPlayer2.")]
+            candidates: List[Tuple[int, str, str, str]] = []
             for bus_name in names:
-                props = conn.call_sync(
-                    bus_name,
-                    "/org/mpris/MediaPlayer2",
-                    "org.freedesktop.DBus.Properties",
-                    "GetAll",
-                    GLib.Variant("(s)", ("org.mpris.MediaPlayer2.Player",)),
-                    GLib.VariantType("(a{sv})"),
-                    Gio.DBusCallFlags.NONE,
-                    400,
-                    None,
-                ).unpack()[0]
+                try:
+                    props = conn.call_sync(
+                        bus_name,
+                        "/org/mpris/MediaPlayer2",
+                        "org.freedesktop.DBus.Properties",
+                        "GetAll",
+                        GLib.Variant("(s)", ("org.mpris.MediaPlayer2.Player",)),
+                        GLib.VariantType("(a{sv})"),
+                        Gio.DBusCallFlags.NONE,
+                        400,
+                        None,
+                    ).unpack()[0]
+                except Exception:
+                    continue
                 status = str(props.get("PlaybackStatus", ""))
                 meta = props.get("Metadata") or {}
                 title = str(meta.get("xesam:title") or "").strip()
                 artists = meta.get("xesam:artist") or []
                 artist = ", ".join(str(a) for a in artists) if isinstance(artists, (list, tuple)) else str(artists or "")
                 art_url = str(meta.get("mpris:artUrl") or "").strip()
-                if title and (status == "Playing" or not names[1:]):
+                sc = self._score_player(bus_name, status, title, art_url)
+                if sc >= 0:
                     track_lbl = f"{title} — {artist}".strip(" —")
-                    self._last_track = track_lbl
-                    palette = self._extract_palette(art_url) if art_url else None
-                    return track_lbl, palette
+                    candidates.append((sc, track_lbl, art_url, status))
+
+            if candidates:
+                candidates.sort(key=lambda item: item[0], reverse=True)
+                _sc, track_lbl, art_url, _status = candidates[0]
+                if not art_url:
+                    for _sc2, _lbl2, alt_art, alt_st in candidates[1:]:
+                        if alt_art and alt_st == "Playing":
+                            art_url = alt_art
+                            break
+                self._last_track = track_lbl
+                if art_url:
+                    self._last_art_url = art_url
+                    with self._cache_lock:
+                        cached = self._art_cache.get(art_url)
+                    if cached is not None:
+                        self._last_palette = cached
+                        return track_lbl, cached
+                    if art_url.startswith(("http://", "https://")):
+                        self._fetch_art_async(art_url)
+                        return track_lbl, self._last_palette
+                    pal = self._extract_palette(art_url)
+                    if pal is not None:
+                        self._last_palette = pal
+                    return track_lbl, pal
+                return track_lbl, self._last_palette
         except Exception:
             pass
         return self._last_track, None
@@ -1308,10 +1395,26 @@ class LinuxMprisMonitor:
     def _rgb_dist_sq(c1: RGBTuple, c2: RGBTuple) -> int:
         return (c1[0] - c2[0]) ** 2 + (c1[1] - c2[1]) ** 2 + (c1[2] - c2[2]) ** 2
 
+    @staticmethod
+    def _open_image_bytes(raw_bytes: bytes) -> Optional[Any]:
+        if _PilImage is None:
+            return None
+        try:
+            return _PilImage.open(io.BytesIO(raw_bytes))
+        except Exception:
+            # Fallback via Qt QImage for WebP/AVIF/SVG thumbnails from browsers
+            qimg = QImage.fromData(raw_bytes)
+            if qimg.isNull():
+                return None
+            qimg = qimg.convertToFormat(QImage.Format_RGBA8888)
+            buf = bytes(qimg.bits())
+            return _PilImage.frombytes("RGBA", (qimg.width(), qimg.height()), buf)
+
     def _extract_palette(self, art_url: str) -> Optional[List[RGBTuple]]:
-        if art_url in self._art_cache:
-            self._art_cache.move_to_end(art_url)
-            return self._art_cache[art_url]
+        with self._cache_lock:
+            if art_url in self._art_cache:
+                self._art_cache.move_to_end(art_url)
+                return self._art_cache[art_url]
         if _PilImage is None or not art_url:
             return None
         try:
@@ -1320,18 +1423,28 @@ class LinuxMprisMonitor:
                 if not sep or not b64_payload:
                     return None
                 raw_bytes = base64.b64decode(urllib.parse.unquote(b64_payload))
-                img = _PilImage.open(io.BytesIO(raw_bytes))
+                img = self._open_image_bytes(raw_bytes)
             else:
                 parsed = urllib.parse.urlparse(art_url)
                 if parsed.scheme == "file":
-                    img = _PilImage.open(urllib.parse.unquote(parsed.path))
+                    fpath = urllib.parse.unquote(parsed.path)
+                    try:
+                        img = _PilImage.open(fpath)
+                    except Exception:
+                        img = self._open_image_bytes(Path(fpath).read_bytes())
                 elif parsed.scheme in ("http", "https"):
-                    with urllib.request.urlopen(art_url, timeout=1.5) as resp:
-                        img = _PilImage.open(io.BytesIO(resp.read()))
+                    req = urllib.request.Request(art_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=2.5) as resp:
+                        img = self._open_image_bytes(resp.read())
                 elif not parsed.scheme and os.path.isfile(art_url):
-                    img = _PilImage.open(art_url)
+                    try:
+                        img = _PilImage.open(art_url)
+                    except Exception:
+                        img = self._open_image_bytes(Path(art_url).read_bytes())
                 else:
                     return None
+            if img is None:
+                return None
 
             with img:
                 img.thumbnail((64, 64))
@@ -1401,9 +1514,10 @@ class LinuxMprisMonitor:
                     z4 = (round(r4 * 255), round(g4 * 255), round(b4 * 255))
 
                 res = [z1, z2, z3, z4]
-                self._art_cache[art_url] = res
-                while len(self._art_cache) > 32:
-                    self._art_cache.popitem(last=False)
+                with self._cache_lock:
+                    self._art_cache[art_url] = res
+                    while len(self._art_cache) > 32:
+                        self._art_cache.popitem(last=False)
                 return res
         except Exception:
             return None
@@ -3866,6 +3980,14 @@ class LightingPage(QWidget):
         self.lbl_music_status.setObjectName("MonoLabel")
         self.lbl_music_status.setWordWrap(True)
         m_top.addWidget(self.lbl_music_status, 1)
+
+        self._music_pal_chips: List[QFrame] = []
+        for _ in range(4):
+            chip = QFrame()
+            chip.setFixedSize(18, 18)
+            chip.setStyleSheet("background-color: #18181E; border: 1px solid #2C343D; border-radius: 3px;")
+            self._music_pal_chips.append(chip)
+            m_top.addWidget(chip)
         self.music_card.vbox.addLayout(m_top)
 
         m_cfg = QGridLayout()
@@ -4436,6 +4558,16 @@ class LightingPage(QWidget):
                 self.music_engine.palette = art_pal
         else:
             track_lbl = self.mpris_monitor._last_track
+            if self.cmb_music_theme.currentData() == "Auto (Album Cover)":
+                async_pal = self.mpris_monitor.get_cached_palette() if hasattr(self.mpris_monitor, "get_cached_palette") else None
+                if isinstance(async_pal, list) and len(async_pal) == 4 and async_pal != getattr(self, "_music_album_palette", None):
+                    self._music_album_palette = async_pal
+                    self.music_engine.palette = async_pal
+
+        for idx, chip in enumerate(self._music_pal_chips):
+            if idx < len(self.music_engine.palette):
+                cr, cg, cb = self.music_engine.palette[idx]
+                chip.setStyleSheet(f"background-color: rgb({cr},{cg},{cb}); border: 1px solid #2C343D; border-radius: 3px;")
 
         a_state = self.audio_monitor.get_state()
         zones = self.music_engine.step(a_state, dt)
