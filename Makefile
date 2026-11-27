@@ -1,6 +1,6 @@
 KVER ?= $(shell uname -r)
 PREFIX ?= /usr
-VERSION := 1.2.0
+VERSION := 1.3.0
 APP_ID := org.predatorsense.PredatorSense
 
 .PHONY: all module test check install install-host dry-run uninstall flatpak-build flatpak-install dist clean

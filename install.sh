@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="predator-sense"
-PKG_VERSION="1.2.0"
+PKG_VERSION="1.3.0"
 APP_ID="org.predatorsense.PredatorSense"
 OS_RELEASE_PATH="${OS_RELEASE_PATH:-/etc/os-release}"
 

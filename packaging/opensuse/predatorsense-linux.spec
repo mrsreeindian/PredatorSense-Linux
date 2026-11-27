@@ -1,7 +1,7 @@
 %define dkms_name predator-sense
 
 Name:           predatorsense-linux
-Version:        1.2.0
+Version:        1.3.0
 Release:        0
 Summary:        Linux kernel driver, daemon, CLI, hotkey launcher, and PySide6 GUI for Acer Predator/Nitro laptops
 License:        PolyForm-Noncommercial-1.0.0 AND GPL-2.0-or-later

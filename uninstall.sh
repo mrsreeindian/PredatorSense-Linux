@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PKG_NAME="predator-sense"
-PKG_VERSION="1.2.0"
+PKG_VERSION="1.3.0"
 APP_ID="org.predatorsense.PredatorSense"
 HOTKEY_SERVICE="predatorsense-hotkey.service"
 HOTKEY_DESKTOP="org.predatorsense.PredatorSense.hotkey.desktop"

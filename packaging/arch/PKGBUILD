@@ -1,6 +1,6 @@
 # Maintainer: PredatorSense Linux Contributors
 pkgname=predatorsense-linux
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="Linux kernel driver, system daemon, CLI, and PySide6 GUI for Acer Predator, Triton, and Nitro laptops"
 arch=('x86_64')

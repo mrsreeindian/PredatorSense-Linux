@@ -2,6 +2,13 @@
 
 All notable changes to `predatorsense-linux` are documented in this file.
 
+## [1.3.0] - 2026-11-27
+
+### Added
+- **System Tray & `--minimized` Startup (`predatorsense/gui.py`)**: Added `QSystemTrayIcon` with dark-styled context menu (**Open PredatorSense**, **Quit PredatorSense**), left-click show/hide toggle, `closeEvent` minimize-to-tray (`minimize_to_tray` in `ui_prefs.json`, default `True`), and `--minimized` / `--tray` CLI startup flag.
+- **Autostart on Login & Boot (`packaging/desktop/org.predatorsense.PredatorSense.autostart.desktop`)**: Added **Start PredatorSense on Login** toggle in System Settings (`~/.config/autostart/org.predatorsense.PredatorSense.desktop`) and system-wide `/etc/xdg/autostart/org.predatorsense.PredatorSense.desktop` installation/removal across `install.sh`, `uninstall.sh`, `PKGBUILD`, `debian/rules`, `fedora/*.spec`, `opensuse/*.spec`, and `gentoo/*.ebuild`.
+- **PolyForm Noncommercial 1.0.0 Licensing**: Adopted `PolyForm-Noncommercial-1.0.0` (`LICENSE`) for userspace/app/tools while keeping `kernel/predator_sense.c` licensed under `GPL-2.0-or-later` (`kernel/LICENSE`).
+
 ## [1.2.0] - 2026-11-26
 
 ### Added

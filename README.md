@@ -59,7 +59,7 @@ Then run `sudo ./install.sh`, or build a `.deb` package with DKMS:
 
 ```bash
 ./packaging/debian/build-deb.sh
-sudo apt install ./dist/predatorsense-linux_1.2.0-1_all.deb
+sudo apt install ./dist/predatorsense-linux_1.3.0-1_all.deb
 ```
 
 ### Ubuntu
@@ -79,7 +79,7 @@ Then run `sudo ./install.sh`, or build and install the `.deb` package:
 
 ```bash
 ./packaging/debian/build-deb.sh
-sudo apt install ./dist/predatorsense-linux_1.2.0-1_all.deb
+sudo apt install ./dist/predatorsense-linux_1.3.0-1_all.deb
 ```
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS (`PKGBUILD`)
@@ -96,7 +96,7 @@ Build and install the Arch package:
 
 ```bash
 make dist
-cp dist/predatorsense-linux-1.2.0.tar.gz packaging/arch/
+cp dist/predatorsense-linux-1.3.0.tar.gz packaging/arch/
 cd packaging/arch
 makepkg -si
 ```
@@ -124,9 +124,9 @@ Either run `sudo ./install.sh`, or build and install the Fedora RPM:
 ```bash
 make dist
 mkdir -p ~/rpmbuild/SOURCES
-cp dist/predatorsense-linux-1.2.0.tar.gz ~/rpmbuild/SOURCES/
+cp dist/predatorsense-linux-1.3.0.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -bb packaging/fedora/predatorsense-linux.spec
-sudo dnf install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.2.0-1*.rpm
+sudo dnf install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.3.0-1*.rpm
 sudo systemctl enable --now predatorsensed.service
 ```
 
@@ -147,9 +147,9 @@ Either run `sudo ./install.sh`, or build and install the openSUSE RPM:
 ```bash
 make dist
 mkdir -p ~/rpmbuild/SOURCES
-cp dist/predatorsense-linux-1.2.0.tar.gz ~/rpmbuild/SOURCES/
+cp dist/predatorsense-linux-1.3.0.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -bb packaging/opensuse/predatorsense-linux.spec
-sudo zypper install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.2.0-0.noarch.rpm
+sudo zypper install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.3.0-0.noarch.rpm
 sudo systemctl enable --now predatorsensed.service
 ```
 
@@ -164,7 +164,7 @@ sudo emerge --ask \
   dev-python/pillow dev-python/numpy sys-auth/polkit sys-apps/dbus virtual/udev
 ```
 
-Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via the ebuild in `packaging/gentoo/predatorsense-linux-1.2.0.ebuild` (copying `packaging/gentoo/files/predatorsensed.initd` into `files/` in your local overlay).
+Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via the ebuild in `packaging/gentoo/predatorsense-linux-1.3.0.ebuild` (copying `packaging/gentoo/files/predatorsensed.initd` into `files/` in your local overlay).
 
 ---
 
