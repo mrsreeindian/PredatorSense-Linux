@@ -69,6 +69,7 @@ install -Dm644 daemon/polkit/org.predatorsense.policy %{buildroot}%{_datadir}/po
 
 # Desktop integration
 install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.desktop %{buildroot}%{_datadir}/applications/org.predatorsense.PredatorSense.desktop
+install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.autostart.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/org.predatorsense.PredatorSense.desktop
 install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.metainfo.xml %{buildroot}%{_datadir}/metainfo/org.predatorsense.PredatorSense.metainfo.xml
 install -Dm644 predatorsense/assets/org.predatorsense.PredatorSense.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.predatorsense.PredatorSense.svg
 
@@ -111,6 +112,7 @@ udevadm control --reload-rules >/dev/null 2>&1 || :
 %{_datadir}/dbus-1/system-services/org.predatorsense.Daemon.service
 %{_datadir}/polkit-1/actions/org.predatorsense.policy
 %{_datadir}/applications/org.predatorsense.PredatorSense.desktop
+%config(noreplace) %{_sysconfdir}/xdg/autostart/org.predatorsense.PredatorSense.desktop
 %{_datadir}/metainfo/org.predatorsense.PredatorSense.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/org.predatorsense.PredatorSense.svg
 

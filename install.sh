@@ -599,6 +599,7 @@ require_file "daemon/polkit/org.predatorsense.policy"
 require_file "pyproject.toml"
 if [[ ${HOST_ONLY} -eq 0 ]]; then
     require_file "packaging/desktop/${APP_ID}.desktop"
+    require_file "packaging/desktop/${APP_ID}.autostart.desktop"
     require_file "packaging/desktop/${APP_ID}.metainfo.xml"
     require_file "predatorsense/assets/${APP_ID}.svg"
 fi
@@ -752,9 +753,11 @@ install_init_service "${DAEMON_BIN}"
 
 # 6. Desktop entry, AppStream metainfo, and SVG icon (skipped in --host-only)
 if [[ ${HOST_ONLY} -eq 0 ]]; then
-    log "Installing desktop entry, AppStream metainfo, and SVG icon..."
+    log "Installing desktop entry, autostart entry, AppStream metainfo, and SVG icon..."
     run_cmd install -Dm644 "${SCRIPT_DIR}/packaging/desktop/${APP_ID}.desktop" \
         "${PREFIX}/share/applications/${APP_ID}.desktop"
+    run_cmd install -Dm644 "${SCRIPT_DIR}/packaging/desktop/${APP_ID}.autostart.desktop" \
+        "/etc/xdg/autostart/${APP_ID}.desktop"
     run_cmd install -Dm644 "${SCRIPT_DIR}/packaging/desktop/${APP_ID}.metainfo.xml" \
         "${PREFIX}/share/metainfo/${APP_ID}.metainfo.xml"
     run_cmd install -Dm644 "${SCRIPT_DIR}/predatorsense/assets/${APP_ID}.svg" \

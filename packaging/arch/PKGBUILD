@@ -74,6 +74,8 @@ package() {
     # Desktop integration
     install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.desktop \
         "${pkgdir}/usr/share/applications/org.predatorsense.PredatorSense.desktop"
+    install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.autostart.desktop \
+        "${pkgdir}/etc/xdg/autostart/org.predatorsense.PredatorSense.desktop"
     install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.metainfo.xml \
         "${pkgdir}/usr/share/metainfo/org.predatorsense.PredatorSense.metainfo.xml"
     install -Dm644 predatorsense/assets/org.predatorsense.PredatorSense.svg \

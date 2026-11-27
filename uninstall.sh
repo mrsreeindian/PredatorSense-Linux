@@ -211,7 +211,8 @@ run_cmd rm -f "${PREFIX}/share/dbus-1/system.d/org.predatorsense.Daemon.conf"
 run_cmd rm -f "${PREFIX}/share/dbus-1/system-services/org.predatorsense.Daemon.service"
 run_cmd rm -f "${PREFIX}/share/polkit-1/actions/org.predatorsense.policy"
 
-log "Removing desktop entry, AppStream metainfo, and SVG icon..."
+log "Removing desktop entry, autostart entry, AppStream metainfo, and SVG icon..."
+run_cmd rm -f "/etc/xdg/autostart/${APP_ID}.desktop"
 for base in "${PREFIX}" "/usr/local"; do
     run_cmd rm -f "${base}/share/applications/${APP_ID}.desktop"
     run_cmd rm -f "${base}/share/metainfo/${APP_ID}.metainfo.xml"

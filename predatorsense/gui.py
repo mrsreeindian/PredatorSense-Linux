@@ -66,6 +66,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -73,6 +74,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QStackedWidget,
+    QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -134,8 +136,64 @@ def default_ui_prefs() -> Dict[str, Any]:
         "surface_style": "true_black",
         "animations_enabled": True,
         "density": "comfortable",
+        "minimize_to_tray": True,
         "card_orders": {},
     }
+
+
+def user_autostart_desktop_path() -> Path:
+    cfg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(cfg) if cfg else (Path.home() / ".config")
+    return base / "autostart" / "org.predatorsense.PredatorSense.desktop"
+
+
+def is_login_autostart_enabled() -> bool:
+    """Return True if PredatorSense is configured to autostart on user login."""
+    user_file = user_autostart_desktop_path()
+    candidates = [user_file, Path("/etc/xdg/autostart/org.predatorsense.PredatorSense.desktop")]
+    for path in candidates:
+        if path.is_file():
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            hidden = False
+            enabled = True
+            for line in text.splitlines():
+                s = line.strip()
+                if s.startswith("Hidden="):
+                    hidden = s.split("=", 1)[1].strip().lower() == "true"
+                elif s.startswith("X-GNOME-Autostart-enabled="):
+                    enabled = s.split("=", 1)[1].strip().lower() != "false"
+            return (not hidden) and enabled
+    return False
+
+
+def set_login_autostart_enabled(enabled: bool) -> Tuple[bool, str]:
+    """Enable or disable XDG login autostart via ~/.config/autostart/org.predatorsense.PredatorSense.desktop."""
+    user_file = user_autostart_desktop_path()
+    try:
+        user_file.parent.mkdir(parents=True, exist_ok=True)
+        content = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=PredatorSense\n"
+            "Comment=PredatorSense hardware and lighting control\n"
+            "Exec=predatorsense-gui --minimized\n"
+            "Icon=org.predatorsense.PredatorSense\n"
+            "Terminal=false\n"
+            "Categories=System;Utility;\n"
+            f"Hidden={'false' if enabled else 'true'}\n"
+            f"X-GNOME-Autostart-enabled={'true' if enabled else 'false'}\n"
+        )
+        user_file.write_text(content, encoding="utf-8")
+        return True, (
+            f"Login autostart enabled ({user_file})."
+            if enabled
+            else f"Login autostart disabled ({user_file})."
+        )
+    except OSError as exc:
+        return False, f"Failed to update autostart entry: {exc}"
 
 
 def load_ui_prefs() -> Dict[str, Any]:
@@ -4751,6 +4809,58 @@ class SystemSettingsPage(QWidget):
         self.lbl_hotkey_status.setObjectName("MutedText")
         self.lbl_hotkey_status.setWordWrap(True)
         self.hotkey_card.vbox.addWidget(self.lbl_hotkey_status)
+
+        # Minimize to System Tray on Close
+        tray_row = QFrame()
+        tray_row.setObjectName("MetricTile")
+        tr_lay = QHBoxLayout(tray_row)
+        tr_lay.setContentsMargins(14, 10, 14, 10)
+        tr_txt = QVBoxLayout()
+        tr_txt.setSpacing(2)
+        tr_title = QLabel("Minimize to System Tray on Close")
+        tr_title.setStyleSheet("font-weight: 600;")
+        tr_desc = QLabel("Keep PredatorSense running in the background system tray when closing the window.")
+        tr_desc.setObjectName("MutedText")
+        tr_desc.setWordWrap(True)
+        tr_txt.addWidget(tr_title)
+        tr_txt.addWidget(tr_desc)
+        tr_lay.addLayout(tr_txt, 1)
+
+        self.chk_minimize_tray = AnimatedToggle()
+        self.chk_minimize_tray.setChecked(bool(load_ui_prefs().get("minimize_to_tray", True)))
+        self.chk_minimize_tray.toggled.connect(self._on_minimize_tray_toggled)
+        tr_lay.addWidget(self.chk_minimize_tray)
+        self.hotkey_card.vbox.addWidget(tray_row)
+
+        # Start PredatorSense on Login
+        auto_row = QFrame()
+        auto_row.setObjectName("MetricTile")
+        au_lay = QHBoxLayout(auto_row)
+        au_lay.setContentsMargins(14, 10, 14, 10)
+        au_txt = QVBoxLayout()
+        au_txt.setSpacing(2)
+        au_title = QLabel("Start PredatorSense on Login")
+        au_title.setStyleSheet("font-weight: 600;")
+        au_desc = QLabel("Launch PredatorSense minimized to the system tray automatically when you log in.")
+        au_desc.setObjectName("MutedText")
+        au_desc.setWordWrap(True)
+        au_txt.addWidget(au_title)
+        au_txt.addWidget(au_desc)
+        au_lay.addLayout(au_txt, 1)
+
+        self.chk_login_autostart = AnimatedToggle()
+        self.chk_login_autostart.setChecked(is_login_autostart_enabled())
+        self.chk_login_autostart.toggled.connect(self._on_login_autostart_toggled)
+        au_lay.addWidget(self.chk_login_autostart)
+        self.hotkey_card.vbox.addWidget(auto_row)
+
+        self.lbl_autostart_status = QLabel(
+            "Login autostart enabled." if self.chk_login_autostart.isChecked() else "Login autostart disabled."
+        )
+        self.lbl_autostart_status.setObjectName("MutedText")
+        self.lbl_autostart_status.setWordWrap(True)
+        self.hotkey_card.vbox.addWidget(self.lbl_autostart_status)
+
         desk_lay.addWidget(self.hotkey_card)
         desk_lay.addStretch()
         self.settings_tabs.addTab(self.tab_desktop, "Desktop && Hotkeys")
@@ -4913,6 +5023,19 @@ class SystemSettingsPage(QWidget):
             self.chk_predator_key.blockSignals(True)
             self.chk_predator_key.setChecked(not checked)
             self.chk_predator_key.blockSignals(False)
+
+    def _on_minimize_tray_toggled(self, checked: bool) -> None:
+        prefs = load_ui_prefs()
+        prefs["minimize_to_tray"] = bool(checked)
+        save_ui_prefs(prefs)
+
+    def _on_login_autostart_toggled(self, checked: bool) -> None:
+        ok, msg = set_login_autostart_enabled(checked)
+        self.lbl_autostart_status.setText(msg)
+        if not ok:
+            self.chk_login_autostart.blockSignals(True)
+            self.chk_login_autostart.setChecked(not checked)
+            self.chk_login_autostart.blockSignals(False)
 
     def _emit_enum(self, key: str, cmb: QComboBox) -> None:
         val = cmb.currentData()
@@ -5318,6 +5441,9 @@ class PredatorSenseWindow(QMainWindow):
         self.adapter = GuiBackendAdapter(backend=backend, sysfs_root=sysfs_root)
         self._current_series: Optional[str] = None
         self._auto_start = auto_start
+        self._force_quit = False
+        self.tray_icon: Optional[QSystemTrayIcon] = None
+        self.tray_menu: Optional[QMenu] = None
 
         self.setMinimumSize(920, 620)
         self.resize(1120, 740)
@@ -5431,9 +5557,57 @@ class PredatorSenseWindow(QMainWindow):
         self._gui_sock_path: Optional[str] = None
         self._gui_notifier: Optional[QSocketNotifier] = None
         self._init_raise_socket()
+        self._init_tray()
 
         self._select_page(0)
         self.refresh_status()
+
+    def _init_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = load_svg_icon("org.predatorsense.PredatorSense.svg", size=64)
+        if icon.isNull():
+            icon = self.windowIcon()
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("PredatorSense")
+
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background-color: #071924; color: #FFFFFF; border: 1px solid #00C8EC; padding: 4px; }"
+            "QMenu::item { padding: 6px 18px; border-radius: 3px; }"
+            "QMenu::item:selected { background-color: #004450; color: #FFFFFF; }"
+        )
+        act_open = menu.addAction("Open PredatorSense")
+        act_open.triggered.connect(self._restore_from_tray)
+        menu.addSeparator()
+        act_quit = menu.addAction("Quit PredatorSense")
+        act_quit.triggered.connect(self.quit_application)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray_menu = menu
+        self.tray_icon = tray
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            if self.isVisible() and not self.isMinimized():
+                self.hide()
+            else:
+                self._restore_from_tray()
+
+    def _restore_from_tray(self) -> None:
+        self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_application(self) -> None:
+        self._force_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def _init_raise_socket(self) -> None:
         sock_path = gui_socket_path()
@@ -5462,10 +5636,7 @@ class PredatorSenseWindow(QMainWindow):
                 data = conn.recv(64)
                 if data.strip().upper() == b"RAISE":
                     conn.sendall(b"OK\n")
-                    self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
-                    self.show()
-                    self.raise_()
-                    self.activateWindow()
+                    self._restore_from_tray()
         except OSError:
             pass
 
@@ -5521,6 +5692,8 @@ class PredatorSenseWindow(QMainWindow):
         for chk in self.settings_page._checkboxes.values():
             chk.set_accent(accent)
         self.settings_page.chk_predator_key.set_accent(accent)
+        self.settings_page.chk_minimize_tray.set_accent(accent)
+        self.settings_page.chk_login_autostart.set_accent(accent)
         self.settings_page.chk_ui_animations.set_accent(accent)
         self._refresh_nav_icons()
 
@@ -5647,10 +5820,17 @@ class PredatorSenseWindow(QMainWindow):
                 self.timer.start(POLL_INTERVAL_MS)
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
+        minimize_on_close = bool(load_ui_prefs().get("minimize_to_tray", True))
+        if minimize_on_close and not self._force_quit and self.tray_icon is not None and self.tray_icon.isVisible():
+            event.ignore()
+            self.hide()
+            return
         if hasattr(self.lighting_page, "stop_music_sync"):
             self.lighting_page.stop_music_sync()
         if hasattr(self.lighting_page, "stop_ambient_sync"):
             self.lighting_page.stop_ambient_sync()
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
         if self._gui_notifier is not None:
             self._gui_notifier.setEnabled(False)
         if self._gui_sock is not None:
@@ -5689,14 +5869,17 @@ def _apply_dark_palette(app: QApplication) -> None:
     app.setPalette(pal)
 
 
-def launch_gui() -> int:
+def launch_gui(argv: Optional[Sequence[str]] = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    start_minimized = any(a in ("--minimized", "--tray") for a in args)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     _apply_dark_palette(app)
     app.setApplicationName("PredatorSense")
     app.setDesktopFileName("org.predatorsense.PredatorSense")
     win = PredatorSenseWindow()
-    win.show()
+    if not (start_minimized and win.tray_icon is not None and win.tray_icon.isVisible()):
+        win.show()
     return app.exec()
 
 

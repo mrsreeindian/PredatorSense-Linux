@@ -430,6 +430,67 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
             self.assertEqual(win._effective_accent(), "#1EFF96")
             win.settings_page._reset_appearance()
             self.assertIsNone(load_ui_prefs()["accent_color"])
+            win._force_quit = True
+            win.close()
+
+    def test_system_tray_minimize_on_close_and_login_autostart(self) -> None:
+        from unittest.mock import MagicMock
+        from PySide6.QtGui import QCloseEvent
+        from predatorsense.gui import (
+            PredatorSenseWindow,
+            is_login_autostart_enabled,
+            load_ui_prefs,
+            user_autostart_desktop_path,
+        )
+
+        prefs_file = self.root / "ui_prefs.json"
+        xdg_cfg = self.root / "xdg_config"
+        with patch.dict(
+            os.environ,
+            {
+                "PREDATORSENSE_UI_PREFS": str(prefs_file),
+                "XDG_CONFIG_HOME": str(xdg_cfg),
+            },
+        ):
+            _create_dmi(self.sys, "Predator PH16-72")
+            c = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), prefer_daemon=False)
+            win = PredatorSenseWindow(backend=c, sysfs_root=str(self.sys), auto_start=False)
+
+            # Default minimize_to_tray is True
+            self.assertTrue(load_ui_prefs()["minimize_to_tray"])
+            self.assertTrue(win.settings_page.chk_minimize_tray.isChecked())
+
+            # Simulate available visible tray -> closeEvent hides instead of closing
+            mock_tray = MagicMock()
+            mock_tray.isVisible.return_value = True
+            win.tray_icon = mock_tray
+            win.show()
+            ev = QCloseEvent()
+            win.closeEvent(ev)
+            self.assertFalse(ev.isAccepted())
+            self.assertTrue(win.isHidden())
+
+            # Toggle minimize_to_tray off -> persisted and closeEvent accepts
+            win.settings_page.chk_minimize_tray.setChecked(False)
+            self.assertFalse(load_ui_prefs()["minimize_to_tray"])
+            ev2 = QCloseEvent()
+            win.closeEvent(ev2)
+            self.assertTrue(ev2.isAccepted())
+
+            # Login autostart toggle writes XDG autostart .desktop
+            win.settings_page.chk_login_autostart.setChecked(True)
+            desktop_path = user_autostart_desktop_path()
+            self.assertTrue(desktop_path.is_file())
+            txt_on = desktop_path.read_text(encoding="utf-8")
+            self.assertIn("Exec=predatorsense-gui --minimized", txt_on)
+            self.assertIn("Hidden=false", txt_on)
+            self.assertTrue(is_login_autostart_enabled())
+
+            win.settings_page.chk_login_autostart.setChecked(False)
+            self.assertIn("Hidden=true", desktop_path.read_text(encoding="utf-8"))
+            self.assertFalse(is_login_autostart_enabled())
+
+            win._force_quit = True
             win.close()
 
 

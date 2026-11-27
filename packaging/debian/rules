@@ -43,6 +43,8 @@ override_dh_auto_install:
 	# Desktop integration
 	install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.desktop \
 		debian/predatorsense-linux/usr/share/applications/org.predatorsense.PredatorSense.desktop
+	install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.autostart.desktop \
+		debian/predatorsense-linux/etc/xdg/autostart/org.predatorsense.PredatorSense.desktop
 	install -Dm644 packaging/desktop/org.predatorsense.PredatorSense.metainfo.xml \
 		debian/predatorsense-linux/usr/share/metainfo/org.predatorsense.PredatorSense.metainfo.xml
 	install -Dm644 predatorsense/assets/org.predatorsense.PredatorSense.svg \

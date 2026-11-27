@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PredatorSense
+GenericName=Hardware & Thermal Control
+Comment=Start PredatorSense minimized in the system tray on login
+Exec=predatorsense-gui --minimized
+Icon=org.predatorsense.PredatorSense
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupWMClass=org.predatorsense.PredatorSense
+X-GNOME-Autostart-enabled=true

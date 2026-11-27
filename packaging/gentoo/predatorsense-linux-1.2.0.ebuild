@@ -64,6 +64,8 @@ python_install_all() {
 	# Desktop integration
 	insinto /usr/share/applications
 	doins packaging/desktop/org.predatorsense.PredatorSense.desktop
+	insinto /etc/xdg/autostart
+	newins packaging/desktop/org.predatorsense.PredatorSense.autostart.desktop org.predatorsense.PredatorSense.desktop
 	insinto /usr/share/metainfo
 	doins packaging/desktop/org.predatorsense.PredatorSense.metainfo.xml
 	insinto /usr/share/icons/hicolor/scalable/apps
