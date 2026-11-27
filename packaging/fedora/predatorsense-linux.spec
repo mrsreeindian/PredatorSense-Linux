@@ -4,7 +4,7 @@ Name:           predatorsense-linux
 Version:        1.2.0
 Release:        1%{?dist}
 Summary:        Linux kernel driver, daemon, CLI, hotkey launcher, and PySide6 GUI for Acer Predator/Nitro laptops
-License:        GPL-2.0-or-later
+License:        PolyForm-Noncommercial-1.0.0 AND GPL-2.0-or-later
 URL:            https://github.com/predatorsense-linux/predatorsense-linux
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
@@ -93,7 +93,8 @@ fi
 udevadm control --reload-rules >/dev/null 2>&1 || :
 
 %files -f %{pyproject_files}
-%license README.md
+%license LICENSE kernel/LICENSE
+%doc README.md
 %{_bindir}/predatorsense
 %{_bindir}/predatorsense-cli
 %{_bindir}/predatorsense-gui

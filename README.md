@@ -215,3 +215,8 @@ predatorsense-hotkey
 ```bash
 make test
 ```
+
+## License
+
+- **Userspace application, daemon, CLI, hotkey launcher, packaging, and tools**: Licensed under the **PolyForm Noncommercial License 1.0.0** (`PolyForm-Noncommercial-1.0.0`). See [`LICENSE`](LICENSE).
+- **Linux kernel driver (`kernel/predator_sense.c`)**: Separately licensed under **GPL-2.0-or-later** (`MODULE_LICENSE("GPL")`), as required by Linux kernel `EXPORT_SYMBOL_GPL` interfaces. See [`kernel/LICENSE`](kernel/LICENSE).

@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Linux kernel driver, system daemon, CLI, and PySide6 GUI for Acer Predator, Triton, and Nitro laptops"
 arch=('x86_64')
 url="https://github.com/predatorsense-linux/predatorsense-linux"
-license=('GPL-2.0-or-later')
+license=('LicenseRef-PolyForm-Noncommercial-1.0.0' 'GPL-2.0-or-later')
 depends=(
     'dbus'
     'dkms'
@@ -78,4 +78,8 @@ package() {
         "${pkgdir}/usr/share/metainfo/org.predatorsense.PredatorSense.metainfo.xml"
     install -Dm644 predatorsense/assets/org.predatorsense.PredatorSense.svg \
         "${pkgdir}/usr/share/icons/hicolor/scalable/apps/org.predatorsense.PredatorSense.svg"
+
+    # Licenses
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 kernel/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/kernel/LICENSE"
 }
