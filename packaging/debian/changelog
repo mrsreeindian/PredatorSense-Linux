@@ -1,21 +1,8 @@
-predatorsense-linux (1.3.0-1) unstable; urgency=medium
-
-  * Release v1.3.0: System tray minimize-to-tray, --minimized/--tray startup
-    flag, login/boot autostart, and PolyForm-Noncommercial-1.0.0 licensing.
-
- -- PredatorSense Linux Contributors <noreply@predatorsense.org>  Fri, 27 Nov 2026 21:15:00 +0000
-
-predatorsense-linux (1.2.0-1) unstable; urgency=medium
-
-  * Release v1.2.0: UI redesign, Serial/SNID detection, M3 Tonal Spot ambient
-    light, album-sync benchmark & fixes, Predator key launcher, X11/Wayland
-    support, and 6-distro / 6-init-system support.
-
- -- PredatorSense Linux Contributors <noreply@predatorsense.org>  Thu, 26 Nov 2026 20:00:00 +0000
-
 predatorsense-linux (1.0.0-1) unstable; urgency=medium
 
-  * Initial Debian/Ubuntu package release with DKMS driver, predatorsensed,
-    predatorsense CLI, predatorsense-hotkey, and PySide6 GUI.
+  * Release V1.0.0: Kernel WMI/hwmon/platform_profile driver (predator_sense),
+    privileged D-Bus/PolicyKit daemon (predatorsensed), CLI, Predator key
+    launcher, PySide6 desktop GUI with system tray and autostart, automatic
+    prerequisite installation, and 6-distro / 6-init-system packaging.
 
- -- PredatorSense Linux Contributors <noreply@predatorsense.org>  Thu, 26 Nov 2026 12:00:00 +0000
+ -- mrsreeindian <mrsreeindian@gmail.com>  Sun, 06 Dec 2026 16:07:00 +0530

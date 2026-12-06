@@ -1,28 +1,25 @@
-# PredatorSense Linux v1.0.0 Release Notes
+# PredatorSense Linux V1.0.0 Release Notes
 
-**PredatorSense Linux v1.0.0** is the first stable release bringing unified thermal/power profile control, multi-fan curves and telemetry, EC and USB HID RGB lighting, hardware toggles, a privileged system service (`predatorsensed`), and distribution-ready packaging to **Acer Predator, Triton, and Nitro** laptops on Linux.
+**PredatorSense Linux V1.0.0** is the first stable distribution release bringing native kernel WMI/hwmon/platform_profile support (`predator_sense`), a privileged D-Bus/PolicyKit daemon (`predatorsensed`), CLI (`predatorsense`), Predator key launcher (`predatorsense-hotkey`), and true-black PySide6 GUI (`predatorsense-gui`) to **Acer Predator, Triton, and Nitro** laptops on Linux.
 
 ## Highlights
 
-- **Root-Cause Kernel Driver Fixes**:
-  - Corrected `GetGamingSysInfo(0)` bit decoding (`>> 24`), fixing missing CPU fan detection (`cpu_fans=0`) and unlocking full support for `CPU`, `GPU1`, `GPU2`, `SYS1`, and `SYS2` fans.
-  - Added `APGeAction` (`61EF69EA-865C-4BC3-A502-A0DEBA0CB531`), `APGeEvent` (`676AA15E-6A47-4D9F-A2CC-1E6D18D14026`), and `EC\ACPI2` lightbar WMI support.
-  - Fixed `udev` rule triggers (`ACTION=="add|change|bind"`) and `hidraw` `uaccess` permissions, plus safe `facer` blacklisting and boot-time loading before `power-profiles-daemon`.
+- **Native Kernel WMI Driver (`kernel/predator_sense.c`)**:
+  - Multi-fan topology (`CPU`, `GPU1`, `GPU2`, `SYS1`, `SYS2`) via `hwmon` and sysfs (`auto`, `turbo`, and custom `0–100%` targets).
+  - `platform_profile` integration with `power-profiles-daemon`, `APGeAction`/`APGeEvent` hotkey & hardware events, `BatteryControl` 80% charge limit, `EC\ACPI1` 4-zone RGB, and `EC\ACPI2` lightbar support.
+  - Safe `facer` blacklisting via `/etc/modprobe.d/`, boot loading via `/etc/modules-load.d/`, and `udev` rules (`ACTION=="add|change|bind"` + `hidraw` `uaccess`).
 - **42+ Model Profiles + Live Hardware Probing**:
-  - Automatically detects Predator (`PH*`/`PHN*`), Triton (`PT*`/`PTN*`/`PTX*`), and Nitro (`AN*`/`ANV*`) capabilities via DMI, WMI sysfs, `hwmon`, and USB `hidraw`, with zero fake telemetry fallback.
-  - Reports RTD3-suspended discrete GPUs cleanly instead of `0°C`.
-- **USB HID & EC Lighting**:
-  - Supports 4-zone EC RGB (`EC\ACPI1`), rear/chassis lightbars (`EC\ACPI2`), and USB HID RGB controllers (`04F2` Chicony, `05AF` Sunrex per-key, `0D62` Darfon) using pure Python stdlib `ioctl` without extra dependencies.
-- **Privileged `predatorsensed` Service + PolicyKit**:
-  - Idle-zero-CPU `systemd` + D-Bus (`org.predatorsense.Daemon`) daemon allowing both native and Flatpak GUIs/CLIs to apply hardware controls safely without running the UI as root.
+  - Automatically detects Predator (`PH*`/`PHN*`), Triton (`PT*`/`PTN*`/`PTX*`), and Nitro (`AN*`/`ANV*`) capabilities via DMI, SMBIOS Type 172, WMI sysfs, `hwmon`, and USB `hidraw`, with RTD3-aware dGPU reporting and SMBIOS Serial Number / Acer SNID detection.
+- **EC & USB HID RGB Lighting**:
+  - Supports 4-zone EC RGB, chassis lightbars, and pure-stdlib `hidraw` USB RGB controllers (`04F2` Chicony, `05AF` Sunrex per-key matrix editor, `0D62` Darfon).
+- **Privileged `predatorsensed` Service, PolicyKit & Hotkey Launcher**:
+  - Idle-zero-CPU D-Bus (`org.predatorsense.Daemon`) and Unix socket daemon supporting `systemd`, `OpenRC`, `runit`, `s6`, `dinit`, and `sysvinit`.
+  - `predatorsense-hotkey` listens for the hardware Predator key (`XF86Launch3` / `KEY_PROG3`) and raises or launches `predatorsense-gui` on both X11 and Wayland.
 - **True-Black PySide6 Desktop App**:
-  - Responsive `#000000` interface with series-matched solid accents, capability-gated controls, and automatic timer pausing when minimized or hidden.
-- **Packaging & Installers**:
-  - Unified `./install.sh` (with `--host-only`, `--dry-run`, `--check`) and `./uninstall.sh`
-  - Arch Linux / CachyOS `packaging/arch/PKGBUILD` with DKMS support
-  - Flatpak manifest (`flatpak/org.predatorsense.PredatorSense.yml` on Freedesktop `25.08`) plus `build-flatpak.sh` and `install-flatpak.sh`
-
-## Upgrade Notes from v0.1.0
-
-- Uninstall any manual `facer` overrides or legacy `predator_sense.ko` copies and run `sudo ./install.sh` so DKMS, `modprobe.d`, `udev`, and `predatorsensed.service` are registered cleanly.
-- If using the Flatpak package, run `sudo ./install.sh --host-only` on the host so the kernel driver and `predatorsensed` D-Bus service are available to the sandboxed app.
+  - Capability-gated interface with system tray support, `--minimized` / `--tray` startup, minimize-to-tray on close, and login/boot XDG autostart.
+- **Distribution-Ready Installer & Packaging**:
+  - Unified `sudo ./install.sh` automatically installs required system and Python prerequisites across Debian, Ubuntu, Arch/CachyOS/Manjaro/EndeavourOS, Fedora, openSUSE, and Gentoo, registers DKMS, configures the system daemon, and installs desktop integration (`--host-only`, `--dry-run`, `--check`, `--skip-deps` supported).
+  - Includes packaging definitions for Arch (`PKGBUILD`), Debian/Ubuntu (`packaging/debian/`), Fedora & openSUSE RPM specs, Gentoo ebuild, and Flatpak (`flatpak/`).
+- **Dual-Scoped Licensing**:
+  - Userspace, daemon, CLI, hotkey launcher, packaging, and tools are licensed under **PolyForm Noncommercial License 1.0.0** (`LICENSE`).
+  - The Linux kernel WMI driver (`kernel/predator_sense.c`) is licensed under **GPL-2.0-or-later** (`kernel/LICENSE`).

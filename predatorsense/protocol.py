@@ -1019,7 +1019,6 @@ class PredatorSenseBackend:
                 "supported_lightbar_effects": supported_lb_effects,
                 "has_magkey": profile.has_magkey if profile else False,
                 "has_dynamic_lighting": profile.has_dynamic_lighting if profile else False,
-                "supports_music_sync": bool(ec_4zone or perkey_rgb or has_usb_kbd or has_lightbar),
                 "supports_per_zone_rgb": bool(keyboard_mode in ("per_key", "4zone", "3zone")),
                 "usb_hid_devices": [d.to_dict() for d in usb_hid],
             },

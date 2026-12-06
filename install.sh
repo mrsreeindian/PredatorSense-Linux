@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="predator-sense"
-PKG_VERSION="1.3.0"
+PKG_VERSION="1.0.0"
 APP_ID="org.predatorsense.PredatorSense"
 OS_RELEASE_PATH="${OS_RELEASE_PATH:-/etc/os-release}"
 
@@ -11,6 +11,7 @@ HOST_ONLY=0
 DRY_RUN=0
 CHECK_ONLY=0
 SKIP_DKMS=0
+SKIP_DEPS=0
 KVER="$(uname -r)"
 PREFIX="/usr"
 
@@ -42,6 +43,7 @@ Options:
   --check       Inspect and print host readiness, distro detection, paths, and
                 hardware/driver status without modifying anything (no root needed)
   --no-dkms     Build and install kernel module directly via make instead of DKMS
+  --skip-deps   Skip automatic installation of system/Python prerequisites
   --init NAME   Override init system detection (systemd|openrc|runit|s6|dinit|sysvinit)
   --kver VER    Target kernel version (default: $(uname -r))
   --prefix DIR  Prefix for desktop/D-Bus/polkit share files (default: /usr)
@@ -65,6 +67,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-dkms)
             SKIP_DKMS=1
+            shift
+            ;;
+        --skip-deps|--no-deps)
+            SKIP_DEPS=1
             shift
             ;;
         --init)
@@ -250,25 +256,25 @@ print_distro_install_cmd() {
         debian)
             cat <<'EOF'
   Debian:
-    sudo apt update && sudo apt install -y \
+    sudo apt-get update && sudo apt-get install -y \
       build-essential dkms linux-headers-$(uname -r) \
-      python3-gi python3-dbus python3-pip python3-build python3-installer \
-      python3-setuptools python3-wheel python3-pil python3-numpy \
-      polkitd dbus udev
+      python3 python3-gi python3-dbus python3-pip python3-build python3-installer \
+      python3-setuptools python3-wheel \
+      polkitd dbus udev power-profiles-daemon hicolor-icon-theme desktop-file-utils
     # PySide6 (Debian 13+/Testing):
-    sudo apt install -y python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg
-    # (On Debian 12 Bookworm, install PySide6 via pip/venv if python3-pyside6.* is unavailable)
+    sudo apt-get install -y python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg
+    # (On Debian 12 Bookworm, install.sh falls back to pip for PySide6 if python3-pyside6.* is unavailable)
 EOF
             ;;
         ubuntu)
             cat <<'EOF'
   Ubuntu:
-    sudo apt update && sudo apt install -y \
+    sudo apt-get update && sudo apt-get install -y \
       build-essential dkms linux-headers-$(uname -r) \
-      python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg \
+      python3 python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg \
       python3-gi python3-dbus python3-pip python3-build python3-installer \
-      python3-setuptools python3-wheel python3-pil python3-numpy \
-      polkitd dbus udev
+      python3-setuptools python3-wheel \
+      polkitd dbus udev power-profiles-daemon hicolor-icon-theme desktop-file-utils
 EOF
             ;;
         arch)
@@ -276,9 +282,9 @@ EOF
   Arch Linux / CachyOS / Manjaro / EndeavourOS:
     sudo pacman -S --needed \
       base-devel dkms linux-headers \
-      pyside6 python-gobject python-dbus python-build python-installer \
-      python-setuptools python-wheel python-pillow python-numpy \
-      polkit dbus systemd
+      pyside6 python python-gobject python-dbus python-build python-installer \
+      python-setuptools python-wheel \
+      polkit dbus systemd power-profiles-daemon hicolor-icon-theme desktop-file-utils
     # Note: Replace 'linux-headers' with your active kernel headers if needed (e.g. linux-cachyos-headers, linux-lts-headers).
 EOF
             ;;
@@ -288,18 +294,20 @@ EOF
     sudo zypper install -y -t pattern devel_basis
     sudo zypper install -y \
       dkms kernel-devel kernel-default-devel \
-      python3-pyside6 python3-gobject python3-dbus-python python3-build \
-      python3-installer python3-setuptools python3-wheel python3-Pillow python3-numpy \
-      polkit dbus-1 systemd udev
+      python3 python3-pyside6 python3-gobject python3-dbus-python python3-build \
+      python3-installer python3-setuptools python3-wheel \
+      polkit dbus-1 systemd udev power-profiles-daemon hicolor-icon-theme desktop-file-utils
 EOF
             ;;
         gentoo)
             cat <<'EOF'
   Gentoo:
-    sudo emerge --ask \
+    sudo emerge --ask=n --noreplace \
       sys-kernel/dkms dev-python/pyside6 dev-python/pygobject dev-python/dbus-python \
       dev-python/build dev-python/installer dev-python/setuptools dev-python/wheel \
-      dev-python/pillow dev-python/numpy sys-auth/polkit sys-apps/dbus virtual/udev
+      sys-auth/polkit sys-apps/dbus virtual/udev \
+      x11-themes/hicolor-icon-theme dev-util/desktop-file-utils \
+      sys-power/power-profiles-daemon
     # Ensure kernel sources/headers are configured at /usr/src/linux (e.g. sys-kernel/gentoo-sources or gentoo-kernel).
 EOF
             ;;
@@ -307,16 +315,314 @@ EOF
             cat <<'EOF'
   Fedora:
     sudo dnf install -y \
-      @development-tools dkms kernel-devel kernel-headers \
-      python3-pyside6 python3-gobject python3-dbus python3-build \
-      python3-pip python3-setuptools python3-wheel python3-pillow python3-numpy \
-      polkit dbus systemd-udev
+      gcc make binutils elfutils-libelf-devel dkms kernel-devel kernel-headers \
+      python3 python3-pyside6 python3-gobject python3-dbus python3-build \
+      python3-pip python3-setuptools python3-wheel \
+      polkit dbus systemd-udev power-profiles-daemon hicolor-icon-theme desktop-file-utils
 EOF
             ;;
         *)
             for f in debian ubuntu arch opensuse gentoo fedora; do
                 print_distro_install_cmd "${f}"
             done
+            ;;
+    esac
+}
+
+apt_has_pkg() {
+    local pkg="$1"
+    if [[ ${DRY_RUN} -eq 1 ]] && ! command -v apt-cache >/dev/null 2>&1; then
+        return 0
+    fi
+    apt-cache show "${pkg}" >/dev/null 2>&1
+}
+
+resolve_arch_headers_pkg() {
+    local pkgbase_file="" pkgbase="" candidate=""
+    for pkgbase_file in "/lib/modules/${KVER}/pkgbase" "/usr/lib/modules/${KVER}/pkgbase"; do
+        if [[ -r "${pkgbase_file}" ]]; then
+            pkgbase="$(tr -d '[:space:]' < "${pkgbase_file}")"
+            break
+        fi
+    done
+
+    if [[ -n "${pkgbase}" ]]; then
+        candidate="${pkgbase}-headers"
+        if [[ ${DRY_RUN} -eq 1 ]] || pacman -Si "${candidate}" >/dev/null 2>&1; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    fi
+
+    case "${KVER}" in
+        *-cachyos*) candidate="linux-cachyos-headers" ;;
+        *-lts*) candidate="linux-lts-headers" ;;
+        *-zen*) candidate="linux-zen-headers" ;;
+        *-hardened*) candidate="linux-hardened-headers" ;;
+        *) candidate="linux-headers" ;;
+    esac
+    printf '%s\n' "${candidate}"
+}
+
+install_pip_pyside6_fallback() {
+    if python3 -c "import PySide6" >/dev/null 2>&1; then
+        return 0
+    fi
+    if ! python3 -m pip --help >/dev/null 2>&1; then
+        warn "PySide6 is not available via apt and pip is missing; GUI may not launch until PySide6>=6.5 is installed."
+        return 0
+    fi
+    log "Installing PySide6 via pip (system apt package unavailable on this release)..."
+    local pip_flags=(install --upgrade "PySide6>=6.5")
+    local stdlib_dir=""
+    stdlib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
+    if [[ -f "${stdlib_dir}/EXTERNALLY-MANAGED" ]] && \
+       python3 -m pip install --help 2>&1 | grep -q -- "--break-system-packages"; then
+        pip_flags+=(--break-system-packages)
+    fi
+    run_cmd python3 -m pip "${pip_flags[@]}"
+}
+
+install_prerequisites() {
+    if [[ ${SKIP_DEPS} -eq 1 ]]; then
+        log "Skipping dependency installation (--skip-deps)."
+        return 0
+    fi
+
+    log "Installing system & Python dependencies/prerequisites for ${DISTRO_PRETTY} (family=${DISTRO_FAMILY})..."
+    local need_headers=0
+    if ! resolve_kernel_headers_dir >/dev/null 2>&1; then
+        need_headers=1
+    fi
+
+    case "${DISTRO_FAMILY}" in
+        debian|ubuntu)
+            local pkgs=(
+                build-essential
+                python3
+                python3-gi
+                python3-dbus
+                python3-pip
+                python3-build
+                python3-installer
+                python3-setuptools
+                python3-wheel
+                dbus
+                udev
+            )
+            local opt_pkgs=()
+            local need_pip_pyside6=0
+
+            [[ ${SKIP_DKMS} -eq 0 ]] && pkgs+=(dkms)
+
+            if apt_has_pkg polkitd; then
+                pkgs+=(polkitd)
+            elif apt_has_pkg policykit-1; then
+                pkgs+=(policykit-1)
+            else
+                pkgs+=(polkitd)
+            fi
+
+            if [[ ${need_headers} -eq 1 ]]; then
+                if apt_has_pkg "linux-headers-${KVER}"; then
+                    pkgs+=("linux-headers-${KVER}")
+                elif [[ "${DISTRO_FAMILY}" == "ubuntu" ]] && apt_has_pkg linux-headers-generic; then
+                    pkgs+=(linux-headers-generic)
+                elif apt_has_pkg linux-headers-amd64; then
+                    pkgs+=(linux-headers-amd64)
+                else
+                    pkgs+=("linux-headers-${KVER}")
+                fi
+            fi
+
+            apt_has_pkg power-profiles-daemon && opt_pkgs+=(power-profiles-daemon)
+
+            if [[ ${HOST_ONLY} -eq 0 ]]; then
+                pkgs+=(hicolor-icon-theme)
+                apt_has_pkg desktop-file-utils && opt_pkgs+=(desktop-file-utils)
+                if apt_has_pkg python3-pyside6.qtwidgets; then
+                    pkgs+=(python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg)
+                elif apt_has_pkg python3-pyside6; then
+                    pkgs+=(python3-pyside6)
+                else
+                    need_pip_pyside6=1
+                fi
+            fi
+
+            if [[ ${DRY_RUN} -eq 0 ]] && ! command -v apt-get >/dev/null 2>&1; then
+                warn "'apt-get' not found; skipping automatic package installation."
+                return 0
+            fi
+            run_cmd env DEBIAN_FRONTEND=noninteractive apt-get update
+            run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" ${opt_pkgs[@]+"${opt_pkgs[@]}"}
+            if [[ ${HOST_ONLY} -eq 0 && ${need_pip_pyside6} -eq 1 && ${DRY_RUN} -eq 0 ]]; then
+                install_pip_pyside6_fallback
+            elif [[ ${HOST_ONLY} -eq 0 && ${need_pip_pyside6} -eq 1 && ${DRY_RUN} -eq 1 ]]; then
+                run_cmd python3 -m pip install --upgrade "PySide6>=6.5"
+            fi
+            ;;
+
+        arch)
+            local pkgs=(
+                base-devel
+                python
+                python-gobject
+                python-dbus
+                python-build
+                python-installer
+                python-setuptools
+                python-wheel
+                polkit
+                dbus
+                power-profiles-daemon
+            )
+            [[ "${INIT_SYSTEM}" == "systemd" ]] && pkgs+=(systemd)
+            [[ ${SKIP_DKMS} -eq 0 ]] && pkgs+=(dkms)
+            if [[ ${need_headers} -eq 1 ]]; then
+                pkgs+=("$(resolve_arch_headers_pkg)")
+            fi
+            if [[ ${HOST_ONLY} -eq 0 ]]; then
+                pkgs+=(
+                    pyside6
+                    hicolor-icon-theme
+                    desktop-file-utils
+                )
+            fi
+            if [[ ${DRY_RUN} -eq 0 ]] && ! command -v pacman >/dev/null 2>&1; then
+                warn "'pacman' not found; skipping automatic package installation."
+                return 0
+            fi
+            run_cmd pacman -S --needed --noconfirm "${pkgs[@]}"
+            ;;
+
+        fedora)
+            local pkgs=(
+                gcc
+                make
+                binutils
+                elfutils-libelf-devel
+                polkit
+                dbus
+                systemd-udev
+                python3
+                python3-gobject
+                python3-dbus
+                python3-build
+                python3-pip
+                python3-setuptools
+                python3-wheel
+            )
+            local opt_pkgs=(power-profiles-daemon python3-installer)
+            [[ ${SKIP_DKMS} -eq 0 ]] && pkgs+=(dkms)
+            if [[ ${need_headers} -eq 1 ]]; then
+                pkgs+=(kernel-devel kernel-headers)
+            fi
+            if [[ ${HOST_ONLY} -eq 0 ]]; then
+                pkgs+=(
+                    python3-pyside6
+                    hicolor-icon-theme
+                    desktop-file-utils
+                )
+            fi
+            if [[ ${DRY_RUN} -eq 0 ]] && ! command -v dnf >/dev/null 2>&1; then
+                warn "'dnf' not found (e.g. immutable/ostree system); skipping automatic package installation."
+                return 0
+            fi
+            run_cmd dnf install -y "${pkgs[@]}"
+            if [[ ${#opt_pkgs[@]} -gt 0 ]]; then
+                if [[ ${DRY_RUN} -eq 1 ]]; then
+                    run_cmd dnf install -y "${opt_pkgs[@]}"
+                else
+                    for opt in "${opt_pkgs[@]}"; do
+                        dnf install -y "${opt}" || warn "Optional package '${opt}' unavailable; skipping."
+                    done
+                fi
+            fi
+            ;;
+
+        opensuse)
+            local pkgs=(
+                polkit
+                dbus-1
+                systemd
+                udev
+                python3
+                python3-gobject
+                python3-dbus-python
+                python3-build
+                python3-installer
+                python3-setuptools
+                python3-wheel
+            )
+            local opt_pkgs=(power-profiles-daemon)
+            [[ ${SKIP_DKMS} -eq 0 ]] && pkgs+=(dkms)
+            if [[ ${need_headers} -eq 1 ]]; then
+                pkgs+=(kernel-devel kernel-default-devel)
+            fi
+            if [[ ${HOST_ONLY} -eq 0 ]]; then
+                pkgs+=(
+                    python3-pyside6
+                    hicolor-icon-theme
+                    desktop-file-utils
+                )
+            fi
+            if [[ ${DRY_RUN} -eq 0 ]] && ! command -v zypper >/dev/null 2>&1; then
+                warn "'zypper' not found; skipping automatic package installation."
+                return 0
+            fi
+            if [[ ${DRY_RUN} -eq 1 ]]; then
+                run_cmd zypper --non-interactive install -y -t pattern devel_basis
+                run_cmd zypper --non-interactive install -y "${pkgs[@]}"
+                if [[ ${#opt_pkgs[@]} -gt 0 ]]; then
+                    run_cmd zypper --non-interactive install -y "${opt_pkgs[@]}"
+                fi
+            else
+                zypper --non-interactive install -y -t pattern devel_basis || zypper --non-interactive install -y gcc make
+                zypper --non-interactive install -y "${pkgs[@]}"
+                for opt in "${opt_pkgs[@]}"; do
+                    zypper --non-interactive install -y "${opt}" || warn "Optional package '${opt}' unavailable; skipping."
+                done
+            fi
+            ;;
+
+        gentoo)
+            local pkgs=(
+                dev-python/pygobject
+                dev-python/dbus-python
+                dev-python/build
+                dev-python/installer
+                dev-python/setuptools
+                dev-python/wheel
+                sys-auth/polkit
+                sys-apps/dbus
+                virtual/udev
+            )
+            local opt_pkgs=(sys-power/power-profiles-daemon)
+            [[ ${SKIP_DKMS} -eq 0 ]] && pkgs+=(sys-kernel/dkms)
+            if [[ ${HOST_ONLY} -eq 0 ]]; then
+                pkgs+=(
+                    dev-python/pyside6
+                    x11-themes/hicolor-icon-theme
+                    dev-util/desktop-file-utils
+                )
+            fi
+            if [[ ${DRY_RUN} -eq 0 ]] && ! command -v emerge >/dev/null 2>&1; then
+                warn "'emerge' not found; skipping automatic package installation."
+                return 0
+            fi
+            run_cmd emerge --ask=n --noreplace "${pkgs[@]}"
+            if [[ ${#opt_pkgs[@]} -gt 0 ]]; then
+                if [[ ${DRY_RUN} -eq 1 ]]; then
+                    run_cmd emerge --ask=n --noreplace "${opt_pkgs[@]}"
+                else
+                    emerge --ask=n --noreplace "${opt_pkgs[@]}" || warn "One or more optional Gentoo packages could not be emerged; continuing."
+                fi
+            fi
+            ;;
+
+        *)
+            warn "Unsupported distribution '${DISTRO_PRETTY}' (${DISTRO_ID}) for automatic package installation."
+            print_distro_install_cmd unknown >&2
             ;;
     esac
 }
@@ -447,7 +753,7 @@ check_host_readiness() {
     fi
 
     echo "Tools:"
-    for cmd in dkms make gcc clang python3 systemctl rc-service udevadm pkexec dbus-daemon powerprofilesctl flatpak pactl parec pw-record predatorsense-hotkey; do
+    for cmd in dkms make gcc clang python3 systemctl rc-service udevadm pkexec dbus-daemon powerprofilesctl flatpak update-desktop-database gtk-update-icon-cache predatorsense-hotkey; do
         if command -v "${cmd}" >/dev/null 2>&1; then
             echo "  [OK] ${cmd} ($(command -v "${cmd}"))"
         else
@@ -473,7 +779,7 @@ scripts = sysconfig.get_path("scripts")
 print(f"  purelib: {purelib}")
 print(f"  scripts: {scripts}")
 required = ("PySide6", "gi")
-optional = ("build", "pip", "installer", "setuptools", "wheel", "dbus", "PIL", "numpy")
+optional = ("build", "pip", "installer", "setuptools", "wheel", "dbus")
 missing_req = False
 for mod in required + optional:
     ok = importlib.util.find_spec(mod) is not None
@@ -587,22 +893,45 @@ require_file() {
 log "Detected distribution: ${DISTRO_PRETTY} (family=${DISTRO_FAMILY}, init=${INIT_SYSTEM})"
 log "Verifying source artifacts in ${SCRIPT_DIR}..."
 require_file "dkms.conf"
+require_file "LICENSE"
+require_file "README.md"
+require_file "kernel/LICENSE"
 require_file "kernel/predator_sense.c"
 require_file "kernel/Makefile"
 require_file "kernel/predator-sense.modprobe.conf"
 require_file "kernel/predator-sense.modules-load.conf"
 require_file "udev/99-predator-sense.rules"
 require_file "daemon/systemd/predatorsensed.service"
+require_file "daemon/openrc/predatorsensed"
+require_file "daemon/runit/predatorsensed/run"
+require_file "daemon/s6/predatorsensed/run"
+require_file "daemon/s6/predatorsensed/type"
+require_file "daemon/dinit/predatorsensed"
+require_file "daemon/sysvinit/predatorsensed"
 require_file "daemon/dbus/org.predatorsense.Daemon.conf"
 require_file "daemon/dbus/org.predatorsense.Daemon.service"
 require_file "daemon/polkit/org.predatorsense.policy"
 require_file "pyproject.toml"
+require_file "predatorsense/__init__.py"
+require_file "predatorsense/cli.py"
+require_file "predatorsense/client.py"
+require_file "predatorsense/daemon.py"
+require_file "predatorsense/gui.py"
+require_file "predatorsense/hotkey.py"
+require_file "predatorsense/models.py"
+require_file "predatorsense/protocol.py"
+require_file "predatorsense/usb_hid.py"
 if [[ ${HOST_ONLY} -eq 0 ]]; then
     require_file "packaging/desktop/${APP_ID}.desktop"
     require_file "packaging/desktop/${APP_ID}.autostart.desktop"
     require_file "packaging/desktop/${APP_ID}.metainfo.xml"
     require_file "predatorsense/assets/${APP_ID}.svg"
+    for svg in checkbox-check.svg nav-diagnostics.svg nav-lighting.svg nav-overview.svg nav-performance.svg nav-settings.svg status-battery.svg status-cpu.svg status-fan.svg status-gpu.svg; do
+        require_file "predatorsense/assets/${svg}"
+    done
 fi
+
+install_prerequisites
 
 if ! KHEADERS_DIR="$(resolve_kernel_headers_dir)"; then
     if [[ ${DRY_RUN} -eq 1 ]]; then
@@ -688,7 +1017,7 @@ install_python_pkg() {
     trap 'rm -rf "${tmp_work_dir}"' RETURN
 
     mkdir -p "${tmp_src_dir}" "${tmp_wheel_dir}"
-    cp "${SCRIPT_DIR}/pyproject.toml" "${SCRIPT_DIR}/README.md" "${tmp_src_dir}/"
+    cp "${SCRIPT_DIR}/pyproject.toml" "${SCRIPT_DIR}/README.md" "${SCRIPT_DIR}/LICENSE" "${tmp_src_dir}/"
     cp -a "${SCRIPT_DIR}/predatorsense" "${tmp_src_dir}/"
     find "${tmp_src_dir}" -name '__pycache__' -type d -exec rm -rf {} +
 

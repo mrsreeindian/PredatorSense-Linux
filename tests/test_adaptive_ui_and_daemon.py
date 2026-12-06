@@ -1,4 +1,4 @@
-"""Tests for adaptive machine capabilities, Per-Key RGB, MusicalPredator, daemon access control, CLI, and headless GUI."""
+"""Tests for adaptive machine capabilities, Per-Key RGB, daemon access control, CLI, and headless GUI."""
 
 from __future__ import annotations
 
@@ -220,32 +220,6 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_music_animation_engine_all_14_modes(self) -> None:
-        from predatorsense.gui import AudioFrameState, MUSIC_ANIMATION_MODES, MUSIC_PRESETS, MusicAnimationEngine
-
-        eng = MusicAnimationEngine()
-        active = AudioFrameState(
-            overall_energy=0.75,
-            smoothed_bands=(0.9, 0.6, 0.4, 0.3),
-            is_beat=True,
-            is_hard_kick=True,
-            beat_strength=0.95,
-            is_silent=False,
-        )
-        for mode in MUSIC_ANIMATION_MODES:
-            eng.mode = mode
-            eng.reset_for_mode(mode)
-            cols = eng.step(active, 0.05)
-            self.assertEqual(len(cols), 4, f"Mode {mode} must emit 4 zone tuples")
-            self.assertTrue(all(len(c) == 3 and all(0 <= ch <= 255 for ch in c) for c in cols))
-
-        # Static zone override lock is respected
-        eng.mode = "Dynamic Studio EQ"
-        eng.zone_overrides = {0: (255, 0, 0)}
-        cols_locked = eng.step(active, 0.05)
-        self.assertEqual(cols_locked[0], (255, 0, 0))
-        self.assertEqual(len(MUSIC_PRESETS), 6)
-
     def test_gui_adapts_perkey_lightbar_vs_4zone_vs_mono_nitro(self) -> None:
         from predatorsense.gui import PredatorSenseWindow
 
@@ -270,7 +244,6 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
         lt1 = win1.lighting_page.lighting_tabs
         self.assertTrue(lt1.isTabVisible(win1.lighting_page._perkey_tab_idx))
         self.assertTrue(lt1.isTabVisible(win1.lighting_page._lightbar_tab_idx))
-        self.assertTrue(lt1.isTabVisible(win1.lighting_page._music_tab_idx))
         self.assertTrue(win1.lighting_page.zones_widget.isHidden())
         self.assertFalse(win1.settings_page.gpu_card.isHidden())
         self.assertFalse(win1.settings_page._enum_rows["boot_sound_logo"].isHidden())
@@ -295,7 +268,6 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
         lt2 = win2.lighting_page.lighting_tabs
         self.assertFalse(lt2.isTabVisible(win2.lighting_page._perkey_tab_idx))
         self.assertFalse(lt2.isTabVisible(win2.lighting_page._lightbar_tab_idx))
-        self.assertTrue(lt2.isTabVisible(win2.lighting_page._music_tab_idx))
         self.assertFalse(win2.lighting_page.zones_widget.isHidden())
         win2.close()
 
@@ -362,35 +334,6 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
         self.assertTrue(win.diag_page.btn_copy_serial.isEnabled())
         self.assertTrue(win.diag_page.btn_copy_snid.isEnabled())
         self.assertIn("NHQNXAA001415002033400", win.diag_page.txt_raw_report.toPlainText())
-        win.close()
-
-    def test_ambient_light_tab_and_mutual_exclusion(self) -> None:
-        from unittest.mock import MagicMock
-        from predatorsense.ambient import m3_tonal_spot_palette
-        from predatorsense.gui import GuiSnapshot, PredatorSenseWindow
-
-        _create_dmi(self.sys, "Predator PHN16-71")
-        c = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), prefer_daemon=False)
-        win = PredatorSenseWindow(backend=c, sysfs_root=str(self.sys), auto_start=False)
-        lp = win.lighting_page
-        self.assertTrue(lp.lighting_tabs.isTabVisible(lp._ambient_tab_idx))
-
-        pal = m3_tonal_spot_palette((0, 180, 255))
-        lp.ambient_sampler.sample = MagicMock(return_value=(pal, [[(0, 180, 255)] * 21 for _ in range(6)]))
-        lp.adapter = MagicMock()
-        lp.update_state(GuiSnapshot(keyboard_mode="4zone", zone_count=4, has_kbd_rgb=True, kbd_backlight_max=100))
-
-        lp.btn_ambient_toggle.setChecked(True)
-        lp._toggle_ambient_sync(True)
-        self.assertTrue(lp._ambient_active)
-        lp.adapter.set_rgb_zones.assert_called()
-        self.assertNotEqual(lp._ambient_swatches["seed"][1].text(), "#--")
-
-        # Starting music sync stops ambient sync cleanly
-        lp.audio_monitor = MagicMock()
-        lp.audio_monitor.start.return_value = True
-        lp._toggle_music_sync(True)
-        self.assertFalse(lp._ambient_active)
         win.close()
 
     def test_predatorsense_restyle_and_ui_customizability(self) -> None:
@@ -493,47 +436,6 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
 
             win._force_quit = True
             win.close()
-
-    def test_mpris_multi_player_priority_and_user_agent_fetch(self) -> None:
-        import io
-        from PIL import Image
-        from predatorsense.gui import LinuxMprisMonitor
-
-        # 1. Player scoring: Playing+art > Playing(no art) > Paused+art; dedicated player > browser
-        sc_browser_no_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.chromium.instance1", "Playing", "Tab", "")
-        sc_spotify_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.spotify", "Playing", "Song", "https://i.scdn.co/img.jpg")
-        sc_paused_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.vlc", "Paused", "Track", "file:///tmp/a.png")
-        sc_browser_art = LinuxMprisMonitor._score_player("org.mpris.MediaPlayer2.firefox.instance2", "Playing", "YT", "https://i.ytimg.com/vi/x/hq.jpg")
-        self.assertGreater(sc_spotify_art, sc_browser_art)
-        self.assertGreater(sc_browser_art, sc_browser_no_art)
-        self.assertGreater(sc_browser_no_art, sc_paused_art)
-
-        # 2. HTTP(S) extraction sends User-Agent header and decodes cleanly
-        buf = io.BytesIO()
-        Image.new("RGB", (64, 64), (255, 40, 120)).save(buf, format="PNG")
-        png_bytes = buf.getvalue()
-        captured_headers: dict = {}
-
-        class _Resp:
-            def __init__(self, data: bytes) -> None:
-                self._data = data
-            def read(self) -> bytes:
-                return self._data
-            def __enter__(self) -> "_Resp":
-                return self
-            def __exit__(self, *args: object) -> None:
-                pass
-
-        def _fake_urlopen(req, timeout=2.5):  # noqa: ANN001
-            captured_headers.update(dict(req.header_items()))
-            return _Resp(png_bytes)
-
-        mon = LinuxMprisMonitor()
-        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            pal = mon._extract_palette("https://i.scdn.co/image/test_cover")
-        self.assertIsNotNone(pal)
-        self.assertEqual(len(pal), 4)
-        self.assertEqual(captured_headers.get("User-agent"), "Mozilla/5.0")
 
 
 if __name__ == "__main__":

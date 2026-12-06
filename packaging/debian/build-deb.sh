@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-SRC_COPY="${WORK_DIR}/predatorsense-linux-1.3.0"
+SRC_COPY="${WORK_DIR}/predatorsense-linux-1.0.0"
 mkdir -p "${SRC_COPY}"
 
 cp -a \
@@ -17,6 +17,7 @@ cp -a \
     "${REPO_ROOT}/packaging" \
     "${REPO_ROOT}/predatorsense" \
     "${REPO_ROOT}/pyproject.toml" \
+    "${REPO_ROOT}/LICENSE" \
     "${REPO_ROOT}/README.md" \
     "${SRC_COPY}/"
 

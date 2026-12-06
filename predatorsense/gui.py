@@ -3,24 +3,15 @@
 
 from __future__ import annotations
 
-import base64
-import colorsys
-from collections import OrderedDict
 import importlib.resources
-import io
 import json
 import math
 import os
-import random
 import shutil
 import socket
-import struct
 import subprocess
 import sys
-import threading
 import time
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -41,9 +32,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
-    QGuiApplication,
     QIcon,
-    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -58,7 +47,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
@@ -81,22 +69,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-try:
-    import numpy as _np
-except ImportError:
-    _np = None  # type: ignore[assignment]
-
-try:
-    from PIL import Image as _PilImage
-except ImportError:
-    _PilImage = None  # type: ignore[assignment]
-
-from .ambient import AmbientSampler, scale_ambient_for_system
 from .client import BackendClient
 from .hotkey import gui_socket_path, is_hotkey_launch_enabled, set_hotkey_launch_enabled
-from .media_sync import LinuxMprisMonitor
 from .protocol import POWER_MODES, RGB_MODES, PredatorSenseBackend
-from .usb_hid import USB_RGB_EFFECTS, map_4zone_to_grid, map_4zone_to_n, map_auxiliary_colors
+from .usb_hid import USB_RGB_EFFECTS, map_4zone_to_grid
 
 POLL_INTERVAL_MS = 2000
 
@@ -284,103 +260,6 @@ PREDATOR_COLOR_SWATCHES: List[Tuple[str, RGBTuple]] = [
     ("Cyber Violet", (168, 85, 247)),
     ("Pure White", (244, 244, 245)),
 ]
-
-MUSIC_THEMES: Dict[str, Optional[List[RGBTuple]]] = {
-    "Auto (Album Cover)": None,
-    "Predator Cyan": [(0, 100, 255), (0, 220, 255), (0, 255, 170), (160, 40, 255)],
-    "Cyberpunk Neon": [(180, 0, 90), (255, 30, 130), (255, 140, 0), (255, 220, 0)],
-    "Toxic Acid Green": [(0, 130, 80), (0, 255, 110), (150, 255, 30), (230, 255, 40)],
-    "Electric Amber": [(200, 40, 0), (255, 140, 0), (255, 210, 0), (255, 255, 100)],
-    "Synthwave Sunset": [(90, 0, 200), (200, 0, 255), (255, 0, 120), (255, 110, 30)],
-    "Sunset Lo-Fi": [(120, 40, 180), (230, 80, 130), (255, 140, 60), (255, 205, 95)],
-}
-
-MUSIC_ANIMATION_MODES: Tuple[str, ...] = (
-    "Dynamic Studio EQ",
-    "Static Album Art",
-    "Static Album Dominant",
-    "Cyber Knight Rider",
-    "Fluid Waterfall",
-    "Ping-Pong Rebound",
-    "Neon Cyber Wave",
-    "Center Wave Ripple",
-    "Lush Chroma Aurora",
-    "Starlight Twinkle",
-    "Euphoria Breath",
-    "Bass WASD & Melodic",
-    "Center Explosive Pulse",
-    "Bass Drop EDM Strobe",
-)
-
-MUSIC_EQ_PRESETS: Dict[str, Tuple[float, float, float, float]] = {
-    "Flat (1.0x)": (1.0, 1.0, 1.0, 1.0),
-    "Bass Punch": (2.2, 1.2, 0.8, 0.8),
-    "Vocal Focus": (0.8, 1.0, 2.2, 1.1),
-    "Treble Shimmer": (0.8, 0.9, 1.2, 2.4),
-}
-
-MUSIC_PRESETS: Dict[str, Dict[str, Any]] = {
-    "Static Album Cover": {
-        "mode": "Static Album Art",
-        "speed": 1.0,
-        "flash": 0.0,
-        "sensitivity": 1.0,
-        "silence_threshold": 0.001,
-        "band_gains": [1.0, 1.0, 1.0, 1.0],
-        "theme": "Auto (Album Cover)",
-        "zone_overrides": {},
-    },
-    "Bass Heavy EDM": {
-        "mode": "Dynamic Studio EQ",
-        "speed": 1.3,
-        "flash": 0.40,
-        "sensitivity": 1.35,
-        "silence_threshold": 0.001,
-        "band_gains": [2.2, 1.3, 0.9, 0.8],
-        "theme": "Predator Cyan",
-        "zone_overrides": {},
-    },
-    "Chill Lo-Fi / Ambient": {
-        "mode": "Lush Chroma Aurora",
-        "speed": 0.7,
-        "flash": 0.05,
-        "sensitivity": 1.0,
-        "silence_threshold": 0.001,
-        "band_gains": [1.1, 1.0, 1.0, 0.7],
-        "theme": "Sunset Lo-Fi",
-        "zone_overrides": {},
-    },
-    "Competitive Gaming WASD": {
-        "mode": "Bass WASD & Melodic",
-        "speed": 1.0,
-        "flash": 0.20,
-        "sensitivity": 1.15,
-        "silence_threshold": 0.001,
-        "band_gains": [1.0, 1.0, 1.0, 1.0],
-        "theme": "Auto (Album Cover)",
-        "zone_overrides": {0: (255, 0, 0)},
-    },
-    "Cyberpunk Synthwave": {
-        "mode": "Neon Cyber Wave",
-        "speed": 1.1,
-        "flash": 0.25,
-        "sensitivity": 1.2,
-        "silence_threshold": 0.001,
-        "band_gains": [1.4, 1.1, 1.1, 1.0],
-        "theme": "Cyberpunk Neon",
-        "zone_overrides": {},
-    },
-    "Vocal & Acoustic": {
-        "mode": "Euphoria Breath",
-        "speed": 1.0,
-        "flash": 0.15,
-        "sensitivity": 1.1,
-        "silence_threshold": 0.001,
-        "band_gains": [0.8, 1.2, 1.8, 1.2],
-        "theme": "Electric Amber",
-        "zone_overrides": {},
-    },
-}
 
 # 6-row x 21-col keyboard key labels mapped to Sunrex 512B matrix slots (row * 21 + col)
 PERKEY_KEY_ROWS: List[List[Tuple[int, str, str]]] = [
@@ -926,7 +805,6 @@ class GuiSnapshot:
     kbd_backlight_max: int = 100
     has_magkey: bool = False
     has_dynamic_lighting: bool = False
-    supports_music_sync: bool = False
     # OC & GPUs
     oc_gpu_supported: bool = False
     oc_cpu_supported: bool = False
@@ -946,514 +824,12 @@ class GuiSnapshot:
     remediation_hint: Optional[str] = None
 
 
-@dataclass
-class AudioFrameState:
-    """Real-time audio beat & 4-band spectrum snapshot for MusicalPredator sync."""
-
-    overall_energy: float = 0.0
-    smoothed_bands: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
-    is_beat: bool = False
-    is_hard_kick: bool = False
-    beat_strength: float = 0.0
-    bpm_estimate: float = 120.0
-    is_silent: bool = True
-
-
 def _clamp_rgb(rgb: Sequence[int]) -> RGBTuple:
     return (
         max(0, min(255, int(rgb[0]))),
         max(0, min(255, int(rgb[1]))),
         max(0, min(255, int(rgb[2]))),
     )
-
-
-def _blend_white(color: RGBTuple, factor: float, intensity: float = 1.0) -> RGBTuple:
-    f = max(0.0, min(1.0, factor * intensity * 0.65))
-    if f <= 0.001:
-        return color
-    return (
-        min(255, round(color[0] + (255 - color[0]) * f)),
-        min(255, round(color[1] + (255 - color[1]) * f)),
-        min(255, round(color[2] + (255 - color[2]) * f)),
-    )
-
-
-def _scale_color(color: RGBTuple, factor: float) -> RGBTuple:
-    f = max(0.0, min(1.5, factor))
-    if f == 1.0:
-        return color
-    f_eff = f if f >= 1.0 else (f ** 0.85)
-    return (
-        min(255, max(0, round(color[0] * f_eff))),
-        min(255, max(0, round(color[1] * f_eff))),
-        min(255, max(0, round(color[2] * f_eff))),
-    )
-
-
-def _lerp_color(c1: RGBTuple, c2: RGBTuple, t: float) -> RGBTuple:
-    if t <= 0.0:
-        return c1
-    if t >= 1.0:
-        return c2
-    inv = 1.0 - t
-    out: List[int] = []
-    for i in range(3):
-        if abs(c2[i] - c1[i]) <= 2:
-            out.append(c2[i])
-        else:
-            out.append(max(0, min(255, round(c1[i] * inv + c2[i] * t))))
-    return (out[0], out[1], out[2])
-
-
-def _enhance_rgb_for_leds(r: int, g: int, b: int) -> RGBTuple:
-    h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-    s_b = min(1.0, s * 1.15 + 0.05) if s > 0.05 else s
-    v_b = min(1.0, max(0.35, v * 1.10))
-    rn, gn, bn = colorsys.hsv_to_rgb(h, s_b, v_b)
-    return (max(0, min(255, round(rn * 255))), max(0, min(255, round(gn * 255))), max(0, min(255, round(bn * 255))))
-
-
-class LinuxAudioMonitor:
-    """PipeWire/PulseAudio (`parec`/`pw-record`/`pactl`) loopback audio & 4-band FFT analyzer."""
-
-    SAMPLE_RATE = 48000
-    BUFFER_SIZE = 1024
-
-    def __init__(self) -> None:
-        self.sensitivity: float = 1.15
-        self.silence_threshold: float = 0.001
-        self.band_gains: List[float] = [1.0, 1.0, 1.0, 1.0]
-        self.device_name: Optional[str] = None
-        self._lock = threading.Lock()
-        self._running = False
-        self._thread: Optional[threading.Thread] = None
-        self._proc: Optional[subprocess.Popen[bytes]] = None
-        self._state = AudioFrameState()
-        self._smoothed = [0.0, 0.0, 0.0, 0.0]
-        self._peak_energy = 0.05
-        self._peak_bands = [0.5, 0.4, 0.3, 0.1]
-        self._energy_history: List[float] = []
-        self._beat_intervals: List[float] = []
-        self._last_beat_time = 0.0
-        self._prev_fft: Any = None
-        self.last_error: Optional[str] = None
-
-        if _np is not None:
-            freqs = _np.fft.rfftfreq(self.BUFFER_SIZE, 1.0 / self.SAMPLE_RATE)
-            self._window = _np.hanning(self.BUFFER_SIZE)
-            self._masks = (
-                (freqs >= 20) & (freqs < 120),
-                (freqs >= 120) & (freqs < 500),
-                (freqs >= 500) & (freqs < 3500),
-                (freqs >= 3500) & (freqs < 16000),
-            )
-        else:
-            self._window = None
-            self._masks = ()
-
-    @staticmethod
-    def list_sources() -> List[Tuple[str, str]]:
-        """Discover PipeWire/PulseAudio sources, putting `.monitor` loopbacks first."""
-        sources: List[Tuple[str, str]] = [("", "Auto (Default Loopback / Monitor)")]
-        pactl = shutil.which("pactl")
-        if not pactl:
-            return sources
-        try:
-            out = subprocess.check_output([pactl, "list", "short", "sources"], text=True, timeout=2.0)
-            monitors: List[Tuple[str, str]] = []
-            inputs: List[Tuple[str, str]] = []
-            for line in out.splitlines():
-                parts = line.split("\t")
-                if len(parts) < 2:
-                    continue
-                name = parts[1].strip()
-                if ".monitor" in name:
-                    monitors.append((name, f"Loopback: {name}"))
-                else:
-                    inputs.append((name, f"Input: {name}"))
-            sources.extend(monitors)
-            sources.extend(inputs)
-        except Exception:
-            pass
-        return sources
-
-    @staticmethod
-    def is_capture_supported() -> bool:
-        return bool(shutil.which("parec") or shutil.which("pw-record"))
-
-    def _resolve_default_monitor(self) -> Optional[str]:
-        pactl = shutil.which("pactl")
-        if not pactl:
-            return None
-        try:
-            sink = subprocess.check_output([pactl, "get-default-sink"], text=True, timeout=1.5).strip()
-            if sink:
-                return f"{sink}.monitor"
-        except Exception:
-            pass
-        for name, _ in self.list_sources():
-            if ".monitor" in name:
-                return name
-        return None
-
-    def start(self, device_name: Optional[str] = None) -> bool:
-        self.stop()
-        self.device_name = device_name
-        self.last_error = None
-        parec = shutil.which("parec")
-        pw_rec = shutil.which("pw-record")
-        if not parec and not pw_rec:
-            self.last_error = "Install `parec` (pulseaudio-utils/libpulse) or `pw-record` (pipewire) for live audio sync."
-            return False
-
-        target = device_name or self._resolve_default_monitor()
-        if parec:
-            cmd = [parec, f"--rate={self.SAMPLE_RATE}", "--channels=1", "--format=s16le", "--latency-msec=20"]
-            if target:
-                cmd.extend(["--device", target])
-        else:
-            cmd = [pw_rec, f"--rate={self.SAMPLE_RATE}", "--channels=1", "--format=s16", "--raw", "-"]
-
-        try:
-            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except OSError as exc:
-            self.last_error = str(exc)
-            self._proc = None
-            return False
-
-        self._running = True
-        self._thread = threading.Thread(target=self._read_loop, daemon=True, name="PredatorMusicAudio")
-        self._thread.start()
-        return True
-
-    def stop(self) -> None:
-        self._running = False
-        proc = self._proc
-        self._proc = None
-        if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=0.5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-        if self._thread and self._thread.is_alive() and threading.current_thread() != self._thread:
-            self._thread.join(timeout=0.5)
-        self._thread = None
-        with self._lock:
-            self._state = AudioFrameState()
-
-    def get_state(self) -> AudioFrameState:
-        with self._lock:
-            return AudioFrameState(
-                overall_energy=self._state.overall_energy,
-                smoothed_bands=self._state.smoothed_bands,
-                is_beat=self._state.is_beat,
-                is_hard_kick=self._state.is_hard_kick,
-                beat_strength=self._state.beat_strength,
-                bpm_estimate=self._state.bpm_estimate,
-                is_silent=self._state.is_silent,
-            )
-
-    def _read_loop(self) -> None:
-        chunk_bytes = self.BUFFER_SIZE * 2
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            return
-        while self._running and proc.poll() is None:
-            raw = proc.stdout.read(chunk_bytes)
-            if not raw or len(raw) < chunk_bytes:
-                break
-            self._process_chunk(raw)
-
-    def _process_chunk(self, raw: bytes) -> None:
-        if _np is not None and self._window is not None:
-            samples = _np.frombuffer(raw, dtype=_np.int16).astype(_np.float32) / 32768.0
-            rms = float(_np.sqrt(_np.mean(samples ** 2)))
-        else:
-            vals = struct.unpack(f"<{self.BUFFER_SIZE}h", raw)
-            samples_py = [v / 32768.0 for v in vals]
-            rms = math.sqrt(sum(x * x for x in samples_py) / len(samples_py))
-
-        if rms < self.silence_threshold:
-            with self._lock:
-                self._smoothed = [0.0 if v * 0.70 < 0.01 else v * 0.70 for v in self._smoothed]
-                self._state = AudioFrameState(
-                    overall_energy=0.0,
-                    smoothed_bands=(self._smoothed[0], self._smoothed[1], self._smoothed[2], self._smoothed[3]),
-                    is_beat=False,
-                    is_hard_kick=False,
-                    beat_strength=0.0,
-                    bpm_estimate=self._state.bpm_estimate,
-                    is_silent=True,
-                )
-            self._prev_fft = None
-            return
-
-        if _np is not None and self._window is not None:
-            fft_data = _np.abs(_np.fft.rfft(samples * self._window))
-            raw_bands = [
-                (float(_np.mean(fft_data[m])) if _np.any(m) else 0.0) * self.band_gains[idx]
-                for idx, m in enumerate(self._masks)
-            ]
-            flux = float(_np.sum(_np.maximum(0.0, fft_data - self._prev_fft))) if self._prev_fft is not None else float(_np.sum(fft_data))
-            self._prev_fft = fft_data
-        else:
-            # Pure-Python 4-band DFT energy fallback when numpy is absent
-            n_win = 128
-            step = len(samples_py) // n_win
-            sub = [samples_py[i * step] for i in range(n_win)]
-            raw_bands = []
-            for idx, freq_hz in enumerate((70.0, 280.0, 1400.0, 6000.0)):
-                w = 2.0 * math.pi * freq_hz / (self.SAMPLE_RATE / step)
-                re_v = sum(s * math.cos(w * k) for k, s in enumerate(sub))
-                im_v = sum(s * math.sin(w * k) for k, s in enumerate(sub))
-                raw_bands.append(math.sqrt(re_v * re_v + im_v * im_v) * self.band_gains[idx])
-            flux = sum(raw_bands)
-
-        self._peak_energy = max(rms, self._peak_energy * 0.992, 0.02)
-        for i in range(4):
-            self._peak_bands[i] = max(raw_bands[i], self._peak_bands[i] * 0.992, 0.02)
-        norm_energy = min(1.0, rms / self._peak_energy)
-        norm_bands = [min(1.0, max(0.0, raw_bands[i] / (self._peak_bands[i] + 1e-5))) ** 1.35 for i in range(4)]
-
-        punch = (norm_bands[0] * 3.2) + (norm_bands[1] * 1.6) + (flux * 0.001)
-        self._energy_history.append(punch)
-        if len(self._energy_history) > 45:
-            self._energy_history.pop(0)
-
-        now = time.monotonic()
-        is_beat = False
-        is_hard_kick = False
-        beat_strength = 0.0
-        if len(self._energy_history) >= 8:
-            avg_e = sum(self._energy_history) / len(self._energy_history)
-            var_e = sum((x - avg_e) ** 2 for x in self._energy_history) / len(self._energy_history)
-            std_e = math.sqrt(var_e)
-            threshold = avg_e + std_e * self.sensitivity
-            if punch > threshold and (now - self._last_beat_time) > 0.16:
-                is_beat = True
-                interval = now - self._last_beat_time
-                self._last_beat_time = now
-                beat_strength = min(1.5, 0.7 + ((punch - threshold) / (std_e + 1e-4)) * 0.6)
-                is_hard_kick = norm_bands[0] > 0.60 or beat_strength > 1.1
-                if 0.25 <= interval <= 1.5:
-                    self._beat_intervals.append(interval)
-                    if len(self._beat_intervals) > 8:
-                        self._beat_intervals.pop(0)
-
-        bpm = round(60.0 / (sum(self._beat_intervals) / len(self._beat_intervals)), 1) if self._beat_intervals else 120.0
-        alpha = 0.65
-        for i in range(4):
-            self._smoothed[i] = self._smoothed[i] * (1.0 - alpha) + norm_bands[i] * alpha
-
-        with self._lock:
-            self._state = AudioFrameState(
-                overall_energy=norm_energy,
-                smoothed_bands=(self._smoothed[0], self._smoothed[1], self._smoothed[2], self._smoothed[3]),
-                is_beat=is_beat,
-                is_hard_kick=is_hard_kick,
-                beat_strength=beat_strength,
-                bpm_estimate=bpm,
-                is_silent=False,
-            )
-
-
-class MusicAnimationEngine:
-    """Implements all 14 MusicalPredator audio-reactive and static album-art lighting modes."""
-
-    def __init__(self) -> None:
-        self.mode: str = "Dynamic Studio EQ"
-        self.speed: float = 1.0
-        self.flash_intensity: float = 0.20
-        self.palette: List[RGBTuple] = list(MUSIC_THEMES["Predator Cyan"] or [])
-        self.zone_overrides: Dict[int, Optional[RGBTuple]] = {}
-        self._last: List[RGBTuple] = [(0, 0, 0)] * 4
-        self._levels = [0.0, 0.0, 0.0, 0.0]
-        self._peaks = [0.0, 0.0, 0.0, 0.0]
-        self._pos = 0.0
-        self._target_pos = 0.0
-        self._dir = 1.0
-        self._flow = 0.0
-        self._phase = 0.0
-        self._radius = 0.0
-        self._wave_active = False
-        self._env = 0.0
-        self._outer_env = 0.0
-        self._strobe_idx = 0
-        self._strobes = [0.0, 0.0, 0.0, 0.0]
-        self._twinkle_phases = [random.uniform(0.0, 6.28) for _ in range(4)]
-
-    def reset_for_mode(self, mode: str) -> None:
-        self.mode = mode
-
-    def _decay_silence(self, dt: float) -> List[RGBTuple]:
-        decay = math.exp(-14.0 * dt)
-        out = [
-            (0 if r * decay <= 1 else round(r * decay), 0 if g * decay <= 1 else round(g * decay), 0 if b * decay <= 1 else round(b * decay))
-            for r, g, b in self._last
-        ]
-        self._last = out
-        return out
-
-    def step(self, st: AudioFrameState, dt: float) -> List[RGBTuple]:
-        dt = max(0.0, min(0.25, dt))
-        pal = self.palette if len(self.palette) == 4 else [(0, 100, 255), (0, 220, 255), (0, 255, 170), (160, 40, 255)]
-        if self.mode == "Static Album Art":
-            out = list(pal)
-        elif self.mode == "Static Album Dominant":
-            out = [pal[1]] * 4
-        elif st.overall_energy < 0.05:
-            self._env = max(0.0, self._env * math.exp(-14.0 * dt))
-            self._outer_env = max(0.0, self._outer_env * math.exp(-14.0 * dt))
-            self._levels = [max(0.0, v * math.exp(-14.0 * dt)) for v in self._levels]
-            self._peaks = [max(0.0, v - 2.0 * dt) for v in self._peaks]
-            if self.mode == "Dynamic Studio EQ":
-                out = [_scale_color(pal[i], self._levels[i]) for i in range(4)]
-                self._last = out
-            else:
-                out = self._decay_silence(dt)
-        else:
-            out = self._step_reactive(st, pal, dt)
-            self._last = list(out)
-
-        for idx, ov in self.zone_overrides.items():
-            if ov is not None and 0 <= idx < 4:
-                out[idx] = ov
-        return out
-
-    def _step_reactive(self, st: AudioFrameState, pal: List[RGBTuple], dt: float) -> List[RGBTuple]:
-        gate = min(1.0, (st.overall_energy - 0.05) / 0.12)
-        bands = st.smoothed_bands
-        m = self.mode
-
-        if m in ("Dynamic Studio EQ", "Bass WASD & Melodic"):
-            punch = [float(bands[i]) ** (2.0 if m == "Bass WASD & Melodic" else 1.35) for i in range(4)]
-            if st.is_beat:
-                punch[0] = max(punch[0], 0.95 + st.beat_strength * 0.35)
-                if m == "Dynamic Studio EQ":
-                    punch[1] = max(punch[1], 0.85 + st.beat_strength * 0.30)
-                else:
-                    self._env = 1.15 + st.beat_strength * 0.35
-            self._env = max(0.0, self._env * math.exp(-8.0 * dt))
-            decay = math.exp(-8.5 * dt)
-            res: List[RGBTuple] = []
-            for i in range(4):
-                self._levels[i] = punch[i] if punch[i] > self._levels[i] else max(0.0, self._levels[i] * decay)
-                self._peaks[i] = self._levels[i] if self._levels[i] > self._peaks[i] else max(0.0, self._peaks[i] - 1.2 * dt)
-                lvl = self._levels[i]
-                if m == "Bass WASD & Melodic" and i > 0:
-                    lvl = min(1.35, (punch[i] * 1.1 + self._env * 0.35) * gate)
-                else:
-                    lvl = min(1.35, max(0.18, lvl * 1.25))
-                c = pal[i]
-                if lvl > 0.80 and self.flash_intensity > 0.05:
-                    c = _blend_white(c, (lvl - 0.80) * 0.7, self.flash_intensity)
-                res.append(_scale_color(c, lvl))
-            return res
-
-        if m in ("Cyber Knight Rider", "Ping-Pong Rebound"):
-            if st.is_beat or (m == "Ping-Pong Rebound" and st.is_hard_kick):
-                self._env = 1.35 + st.beat_strength * 0.45 * self.flash_intensity
-                self._target_pos += self._dir * (1.5 if m == "Ping-Pong Rebound" else 1.0)
-                if self._target_pos >= 3.0:
-                    self._target_pos, self._dir = 3.0, -1.0
-                elif self._target_pos <= 0.0:
-                    self._target_pos, self._dir = 0.0, 1.0
-            self._pos += (self._target_pos - self._pos) * min(1.0, 22.0 * self.speed * dt)
-            self._env = max(0.0, self._env * math.exp(-7.5 * dt))
-            active_lvl = max(self._env, (st.overall_energy ** 1.4) * 0.55)
-            res = []
-            for i in range(4):
-                val = math.exp(-((abs(i - self._pos)) ** 2) / (2.0 * 0.85 * 0.85))
-                lvl = min(1.35, val * active_lvl * gate)
-                c = _blend_white(pal[i], (active_lvl - 0.80) * 0.55, self.flash_intensity) if val > 0.80 and active_lvl > 0.80 else pal[i]
-                res.append(_scale_color(c, lvl))
-            return res
-
-        if m in ("Fluid Waterfall", "Lush Chroma Aurora"):
-            spd = ((st.overall_energy ** 1.6) * 3.8 if m == "Fluid Waterfall" else (st.overall_energy ** 1.3) * 0.9) * self.speed
-            self._flow = (self._flow + spd * dt) % 4.0
-            if st.is_beat:
-                self._env = 1.30 + st.beat_strength * 0.40
-            self._env = max(0.0, self._env * math.exp(-8.0 * dt))
-            res = []
-            for i in range(4):
-                pos = (i - self._flow) % 4.0 if m == "Fluid Waterfall" else (self._flow + i * 0.9) % 4.0
-                idx1 = int(pos)
-                c = _lerp_color(pal[idx1], pal[(idx1 + 1) % 4], pos - idx1)
-                if m == "Fluid Waterfall":
-                    lvl = min(1.35, ((float(bands[i]) ** 1.8) * 0.70 + self._env * 0.45) * gate)
-                else:
-                    lvl = min(1.30, ((st.overall_energy ** 1.3) * 0.90 + self._env * 0.35) * gate)
-                if self._env > 0.80 and self.flash_intensity > 0.05:
-                    c = _blend_white(c, (self._env - 0.80) * 0.50, self.flash_intensity)
-                res.append(_scale_color(c, lvl))
-            return res
-
-        if m in ("Neon Cyber Wave", "Euphoria Breath", "Starlight Twinkle"):
-            bpm = max(60.0, min(180.0, st.bpm_estimate))
-            freq = (bpm / 60.0) * math.pi * 2.0 * self.speed * (st.overall_energy ** 1.0)
-            self._phase = (self._phase + freq * dt) % (math.pi * 2.0)
-            if st.is_beat:
-                self._env = 1.15 + st.beat_strength * 0.35
-                if m == "Euphoria Breath":
-                    self._phase = 0.0
-            self._env = max(0.0, self._env * math.exp(-7.5 * dt))
-            res = []
-            for i in range(4):
-                if m == "Starlight Twinkle":
-                    self._twinkle_phases[i] = (self._twinkle_phases[i] + (2.1 + 0.6 * i) * self.speed * dt) % (math.pi * 2.0)
-                    w = ((math.sin(self._twinkle_phases[i]) + 1.0) * 0.5) ** 2.0
-                    shimmer = float(bands[i]) ** 1.8 if i >= 2 else 0.0
-                    lvl = min(1.35, ((w * 0.50 + shimmer * 0.60) * (st.overall_energy ** 1.3) + self._env * 0.40) * gate)
-                else:
-                    off = (i * (math.pi / 2.0)) if m == "Neon Cyber Wave" else (0.0 if i in (1, 2) else -0.85)
-                    w = ((math.sin(self._phase + off) + 1.0) * 0.5) ** 2.0
-                    bf = (float(bands[i]) ** 1.6) if m == "Neon Cyber Wave" else 0.85
-                    lvl = min(1.35, (w * bf + self._env * 0.40) * (st.overall_energy ** 1.4) * gate)
-                c = _blend_white(pal[i], (self._env - 0.80) * 0.50, self.flash_intensity) if self._env > 0.80 else pal[i]
-                res.append(_scale_color(c, lvl))
-            return res
-
-        if m in ("Center Wave Ripple", "Center Explosive Pulse"):
-            if st.is_beat:
-                self._radius = 0.0
-                self._wave_active = True
-                self._env = 1.35 + st.beat_strength * 0.50 * self.flash_intensity
-                self._outer_env = 1.15 + st.beat_strength * 0.35 * self.flash_intensity
-            if self._wave_active:
-                self._radius += 9.0 * self.speed * dt
-                if self._radius > 3.5:
-                    self._wave_active = False
-            self._env = max(0.0, self._env * math.exp(-8.8 * dt))
-            self._outer_env = max(0.0, self._outer_env * math.exp(-7.5 * dt))
-            dists = (1.5, 0.5, 0.5, 1.5)
-            res = []
-            for i in range(4):
-                ring = math.exp(-((abs(dists[i] - self._radius)) ** 2) / 0.60) if (self._wave_active and m == "Center Wave Ripple") else 0.0
-                comp = self._env if i in (1, 2) else self._outer_env
-                lvl = min(1.35, (ring * 0.60 + comp) * gate)
-                c = _blend_white(pal[i], (comp - 0.80) * 0.60, self.flash_intensity) if comp > 0.80 else pal[i]
-                res.append(_scale_color(c, lvl))
-            return res
-
-        # Bass Drop EDM Strobe
-        if st.is_beat:
-            self._strobe_idx += 1
-            boost = (1.55 if st.is_hard_kick else 1.30) + st.beat_strength * 0.35 * self.flash_intensity
-            if self._strobe_idx % 2 == 0:
-                self._strobes = [boost * 0.95, 0.0, boost, 0.0]
-            else:
-                self._strobes = [0.0, boost, 0.0, boost * 0.95]
-        decay = math.exp(-8.8 * dt)
-        self._strobes = [max(0.0, v * decay) for v in self._strobes]
-        return [
-            _scale_color(_blend_white(pal[i], (self._strobes[i] * gate - 0.70) * 0.75, self.flash_intensity) if self._strobes[i] * gate > 0.70 else pal[i], min(1.35, self._strobes[i] * gate))
-            for i in range(4)
-        ]
 
 
 class PerKeyKeyboardWidget(QFrame):
@@ -1772,7 +1148,6 @@ class GuiBackendAdapter:
             supported_effects = list(USB_RGB_EFFECTS.keys()) if perkey_rgb else ["off", *RGB_MODES.keys()]
         lightbar_transport = lighting.get("lightbar_transport") or ("ec_wmi" if lighting.get("ec_lightbar") else ("usb_hid" if has_lightbar else None))
         supported_lb_effects = list(lighting.get("supported_lightbar_effects") or (["off", *RGB_MODES.keys()] if has_lightbar else []))
-        supports_music_sync = bool(lighting.get("supports_music_sync") if "supports_music_sync" in lighting else (has_kbd_rgb or has_lightbar or keyboard_mode == "mono"))
 
         kbd_bright = st.get("kbd_brightness")
         kbd_max = int(lighting.get("kbd_max_brightness") or 100)
@@ -1915,7 +1290,6 @@ class GuiBackendAdapter:
             kbd_backlight_max=kbd_max,
             has_magkey=bool(lighting.get("has_magkey", False)),
             has_dynamic_lighting=bool(lighting.get("has_dynamic_lighting", False)),
-            supports_music_sync=supports_music_sync,
             oc_gpu_supported=bool(oc_caps.get("gpu_supported", bool(oc_offsets))),
             oc_cpu_supported=bool(oc_caps.get("cpu_supported", False)),
             oc_pl_cpu_supported=bool(oc_caps.get("pl_cpu_supported", False)),
@@ -2042,7 +1416,6 @@ class GuiBackendAdapter:
             has_kbd_rgb=has_kbd_rgb,
             has_lightbar=has_lightbar,
             supported_lightbar_effects=["off", *RGB_MODES.keys()] if has_lightbar else [],
-            supports_music_sync=has_kbd_rgb or has_lightbar,
             supported_toggles=misc_caps,
             toggle_states=misc_state,
             gpu_mode_supported=bool(misc_caps.get("gpu_mux") or misc_caps.get("gpu_mode")),
@@ -3138,8 +2511,6 @@ class OverviewPage(QWidget):
             cap_flags.append("CPU Overclock")
         if snap.gpu_mode_supported:
             cap_flags.append("GPU Switcher")
-        if snap.supports_music_sync:
-            cap_flags.append("Music Sync")
 
         hw_rows: List[Tuple[str, str]] = [
             ("Control Status", snap.transport_label),
@@ -3409,7 +2780,7 @@ class PerformanceFansPage(QWidget):
 
 
 class LightingPage(QWidget):
-    """Lighting page adapting to Per-Key RGB, 4/3-Zone RGB, Mono LED, Lightbar, and MusicalPredator."""
+    """Lighting page adapting to Per-Key RGB, 4/3-Zone RGB, Mono LED, and Lightbar."""
 
     def __init__(self, adapter: GuiBackendAdapter, on_error: Callable[[Exception], None], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -3424,27 +2795,6 @@ class LightingPage(QWidget):
         self._rendered_effects_sig: Tuple[str, ...] = ()
         self._rendered_lb_effects_sig: Tuple[str, ...] = ()
 
-        # MusicalPredator sync state
-        self.audio_monitor = LinuxAudioMonitor()
-        self.mpris_monitor = LinuxMprisMonitor()
-        self.music_engine = MusicAnimationEngine()
-        self._music_active = False
-        self._audio_capture_active = False
-        self._music_last_tick = time.monotonic()
-        self._music_last_mpris = 0.0
-        self._music_last_zones: Optional[List[RGBTuple]] = None
-        self._music_zone_locks: Dict[int, Optional[RGBTuple]] = {0: None, 1: None, 2: None, 3: None}
-        self.music_timer = QTimer(self)
-        self.music_timer.setInterval(50)  # 20 FPS adaptive sync
-        self.music_timer.timeout.connect(self._tick_music_sync)
-
-        # Ambient Light (M3 Tonal Spot) state
-        self.ambient_sampler = AmbientSampler(smoothing=0.35, cols=21, rows=6)
-        self._ambient_active = False
-        self.ambient_timer = QTimer(self)
-        self.ambient_timer.setInterval(125)  # 8 Hz ambient sampling
-        self.ambient_timer.timeout.connect(self._tick_ambient_sync)
-
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 24)
         root.setSpacing(16)
@@ -3453,7 +2803,7 @@ class LightingPage(QWidget):
         hdr.setSpacing(2)
         title = QLabel("Lighting")
         title.setObjectName("PageTitle")
-        sub = QLabel("Customize keyboard zones, per-key colors, chassis lightbar, and audio-reactive sync.")
+        sub = QLabel("Customize keyboard zones, per-key colors, and chassis lightbar.")
         sub.setObjectName("MutedText")
         hdr.addWidget(title)
         hdr.addWidget(sub)
@@ -3700,247 +3050,10 @@ class LightingPage(QWidget):
         tab_lb_lay.addStretch()
         self._lightbar_tab_idx = self.lighting_tabs.addTab(self.tab_lightbar, "Chassis Lightbar")
 
-        # Audio & Media Reactive Sync Tab
-        self.tab_music = QWidget()
-        tab_mus_lay = QVBoxLayout(self.tab_music)
-        tab_mus_lay.setContentsMargins(6, 10, 6, 6)
-        self.music_card = SectionCard("Music & Audio Sync")
-        m_top = QHBoxLayout()
-        m_top.setSpacing(10)
-        self.btn_music_toggle = QPushButton("Start Music Sync")
-        self.btn_music_toggle.setObjectName("PrimaryBtn")
-        self.btn_music_toggle.setCheckable(True)
-        self.btn_music_toggle.clicked.connect(self._toggle_music_sync)
-        m_top.addWidget(self.btn_music_toggle)
-
-        cap_status = "Audio capture ready" if LinuxAudioMonitor.is_capture_supported() else "Install parec or pw-record for live audio sync (album art still works)"
-        self.lbl_music_status = QLabel(f"Ready  •  {cap_status}")
-        self.lbl_music_status.setObjectName("MonoLabel")
-        self.lbl_music_status.setWordWrap(True)
-        m_top.addWidget(self.lbl_music_status, 1)
-
-        self._music_pal_chips: List[QFrame] = []
-        for _ in range(4):
-            chip = QFrame()
-            chip.setFixedSize(18, 18)
-            chip.setStyleSheet("background-color: #18181E; border: 1px solid #2C343D; border-radius: 3px;")
-            self._music_pal_chips.append(chip)
-            m_top.addWidget(chip)
-        self.music_card.vbox.addLayout(m_top)
-
-        m_cfg = QGridLayout()
-        m_cfg.setHorizontalSpacing(12)
-        m_cfg.setVerticalSpacing(8)
-        m_cfg.addWidget(QLabel("Mode"), 0, 0)
-        self.cmb_music_mode = QComboBox()
-        for mm in MUSIC_ANIMATION_MODES:
-            self.cmb_music_mode.addItem(mm, mm)
-        self.cmb_music_mode.currentIndexChanged.connect(self._sync_music_params)
-        m_cfg.addWidget(self.cmb_music_mode, 0, 1)
-
-        m_cfg.addWidget(QLabel("Palette"), 0, 2)
-        self.cmb_music_theme = QComboBox()
-        for mt in MUSIC_THEMES:
-            self.cmb_music_theme.addItem(mt, mt)
-        self.cmb_music_theme.currentIndexChanged.connect(self._sync_music_params)
-        m_cfg.addWidget(self.cmb_music_theme, 0, 3)
-
-        m_cfg.addWidget(QLabel("Preset"), 1, 0)
-        self.cmb_music_preset = QComboBox()
-        for mp in MUSIC_PRESETS:
-            self.cmb_music_preset.addItem(mp, mp)
-        m_cfg.addWidget(self.cmb_music_preset, 1, 1)
-        btn_apply_mp = QPushButton("Load Preset")
-        btn_apply_mp.clicked.connect(self._apply_music_preset)
-        m_cfg.addWidget(btn_apply_mp, 1, 2)
-
-        self.chk_music_aux = QCheckBox("Sync Lightbar / Logo")
-        self.chk_music_aux.setChecked(True)
-        m_cfg.addWidget(self.chk_music_aux, 1, 3)
-
-        m_cfg.addWidget(QLabel("Audio Source"), 2, 0)
-        self.cmb_audio_src = QComboBox()
-        self._refresh_audio_sources()
-        m_cfg.addWidget(self.cmb_audio_src, 2, 1, 1, 2)
-        btn_ref_audio = QPushButton("Refresh Sources")
-        btn_ref_audio.clicked.connect(self._refresh_audio_sources)
-        m_cfg.addWidget(btn_ref_audio, 2, 3)
-        self.music_card.vbox.addLayout(m_cfg)
-
-        m_sl = QGridLayout()
-        m_sl.setHorizontalSpacing(12)
-        m_sl.setVerticalSpacing(6)
-        self.sld_m_speed, self.lbl_m_speed = self._make_music_slider(m_sl, 0, "Speed", 2, 30, 10, lambda v: f"{v/10:.1f}x")
-        self.sld_m_flash, self.lbl_m_flash = self._make_music_slider(m_sl, 1, "Transient Flash", 0, 100, 20, lambda v: f"{v}%")
-        self.sld_m_bright, self.lbl_m_bright = self._make_music_slider(m_sl, 2, "Brightness", 5, 100, 100, lambda v: f"{v}%")
-        self.sld_m_sens, self.lbl_m_sens = self._make_music_slider(m_sl, 3, "Beat Sensitivity", 5, 25, 12, lambda v: f"{v/10:.2f}x")
-        self.sld_m_gate, self.lbl_m_gate = self._make_music_slider(m_sl, 4, "Quiet Sensitivity", 1, 30, 2, lambda v: f"{v*0.0005:.4f}")
-        self.music_card.vbox.addLayout(m_sl)
-
-        # 4-Band EQ Gains + EQ Presets + Zone Locks
-        eq_row = QHBoxLayout()
-        eq_row.setSpacing(8)
-        self.music_gain_spins: List[QDoubleSpinBox] = []
-        for idx, band_lbl in enumerate(("Sub-Bass", "Low-Mid", "High-Mid", "Treble")):
-            eq_row.addWidget(QLabel(band_lbl))
-            sp = QDoubleSpinBox()
-            sp.setRange(0.0, 3.0)
-            sp.setSingleStep(0.1)
-            sp.setValue(1.0)
-            sp.valueChanged.connect(self._sync_music_params)
-            self.music_gain_spins.append(sp)
-            eq_row.addWidget(sp)
-        eq_row.addStretch()
-        self.music_card.vbox.addLayout(eq_row)
-
-        eq_preset_row = QHBoxLayout()
-        eq_preset_row.setSpacing(6)
-        lbl_eqp = QLabel("EQ Presets:")
-        lbl_eqp.setObjectName("MutedText")
-        eq_preset_row.addWidget(lbl_eqp)
-        for eq_name, gains in MUSIC_EQ_PRESETS.items():
-            eb = QPushButton(eq_name)
-            eb.clicked.connect(lambda _c=False, g=gains: self._apply_eq_gains(g))
-            eq_preset_row.addWidget(eb)
-        eq_preset_row.addStretch()
-        self.music_card.vbox.addLayout(eq_preset_row)
-
-        lock_row = QHBoxLayout()
-        lock_row.setSpacing(6)
-        lbl_lk = QLabel("Static Zone Locks:")
-        lbl_lk.setObjectName("MutedText")
-        lock_row.addWidget(lbl_lk)
-        self.music_lock_btns: List[QPushButton] = []
-        for z_idx in range(4):
-            lb = QPushButton(f"Z{z_idx + 1}: Sync")
-            lb.clicked.connect(lambda _c=False, zi=z_idx: self._toggle_music_zone_lock(zi))
-            self.music_lock_btns.append(lb)
-            lock_row.addWidget(lb)
-        btn_wasd_red = QPushButton("Lock Z1 Red")
-        btn_wasd_red.clicked.connect(lambda: self._set_music_zone_lock(0, (255, 0, 0)))
-        btn_unlock_all = QPushButton("Unlock All")
-        btn_unlock_all.clicked.connect(self._unlock_all_music_zones)
-        lock_row.addWidget(btn_wasd_red)
-        lock_row.addWidget(btn_unlock_all)
-        lock_row.addStretch()
-        self.music_card.vbox.addLayout(lock_row)
-
-        tab_mus_lay.addWidget(self.music_card)
-        tab_mus_lay.addStretch()
-        self._music_tab_idx = self.lighting_tabs.addTab(self.tab_music, "Audio && Media Sync")
-
-        # Ambient Light (Screen Color Sync / Material You) Tab
-        self.tab_ambient = QWidget()
-        tab_amb_lay = QVBoxLayout(self.tab_ambient)
-        tab_amb_lay.setContentsMargins(6, 10, 6, 6)
-        self.ambient_card = SectionCard("Screen Color Sync (Material You)")
-
-        amb_top = QHBoxLayout()
-        amb_top.setSpacing(10)
-        self.btn_ambient_toggle = QPushButton("Start Screen Sync")
-        self.btn_ambient_toggle.setObjectName("PrimaryBtn")
-        self.btn_ambient_toggle.setCheckable(True)
-        self.btn_ambient_toggle.clicked.connect(self._toggle_ambient_sync)
-        amb_top.addWidget(self.btn_ambient_toggle)
-
-        self.lbl_ambient_status = QLabel(
-            "Matches your keyboard and lightbar to the dominant colors on your screen."
-        )
-        self.lbl_ambient_status.setObjectName("MonoLabel")
-        self.lbl_ambient_status.setWordWrap(True)
-        amb_top.addWidget(self.lbl_ambient_status, 1)
-        self.ambient_card.vbox.addLayout(amb_top)
-
-        # Live Seed + M3 Tonal Spot Swatch Preview
-        sw_row = QHBoxLayout()
-        sw_row.setSpacing(8)
-        self._ambient_swatches: Dict[str, Tuple[QFrame, QLabel]] = {}
-        for role_key, role_title in (
-            ("seed", "Seed"),
-            ("primary", "Primary"),
-            ("secondary", "Secondary"),
-            ("tertiary", "Tertiary"),
-        ):
-            box = QFrame()
-            box.setObjectName("MetricTile")
-            b_lay = QVBoxLayout(box)
-            b_lay.setContentsMargins(10, 8, 10, 8)
-            b_lay.setSpacing(4)
-            t_lbl = QLabel(role_title.upper())
-            t_lbl.setObjectName("SectionTitle")
-            chip = QFrame()
-            chip.setFixedHeight(18)
-            chip.setStyleSheet("background-color: #18181E; border-radius: 4px;")
-            hex_lbl = QLabel("#--")
-            hex_lbl.setObjectName("MonoLabel")
-            b_lay.addWidget(t_lbl)
-            b_lay.addWidget(chip)
-            b_lay.addWidget(hex_lbl)
-            sw_row.addWidget(box, 1)
-            self._ambient_swatches[role_key] = (chip, hex_lbl)
-        self.ambient_card.vbox.addLayout(sw_row)
-
-        amb_sl = QGridLayout()
-        amb_sl.setHorizontalSpacing(12)
-        amb_sl.setVerticalSpacing(8)
-        amb_sl.addWidget(QLabel("Smoothing"), 0, 0)
-        self.sld_amb_smooth = QSlider(Qt.Horizontal)
-        self.sld_amb_smooth.setRange(10, 90)
-        self.sld_amb_smooth.setValue(35)
-        self.lbl_amb_smooth = QLabel("0.35")
-        self.lbl_amb_smooth.setObjectName("MonoLabel")
-        self.lbl_amb_smooth.setMinimumWidth(52)
-        self.sld_amb_smooth.valueChanged.connect(self._on_ambient_smooth_changed)
-        amb_sl.addWidget(self.sld_amb_smooth, 0, 1)
-        amb_sl.addWidget(self.lbl_amb_smooth, 0, 2)
-
-        amb_sl.addWidget(QLabel("Brightness"), 1, 0)
-        self.sld_amb_bright = QSlider(Qt.Horizontal)
-        self.sld_amb_bright.setRange(10, 100)
-        self.sld_amb_bright.setValue(100)
-        self.lbl_amb_bright = QLabel("100%")
-        self.lbl_amb_bright.setObjectName("MonoLabel")
-        self.lbl_amb_bright.setMinimumWidth(52)
-        self.sld_amb_bright.valueChanged.connect(lambda v: self.lbl_amb_bright.setText(f"{v}%"))
-        amb_sl.addWidget(self.sld_amb_bright, 1, 1)
-        amb_sl.addWidget(self.lbl_amb_bright, 1, 2)
-        self.ambient_card.vbox.addLayout(amb_sl)
-
-        self.chk_ambient_aux = QCheckBox("Sync Lightbar / Logo")
-        self.chk_ambient_aux.setChecked(True)
-        self.ambient_card.vbox.addWidget(self.chk_ambient_aux)
-
-        tab_amb_lay.addWidget(self.ambient_card)
-        tab_amb_lay.addStretch()
-        self._ambient_tab_idx = self.lighting_tabs.addTab(self.tab_ambient, "Screen Color Sync")
-
         self._refresh_perkey_paint_swatch()
         self._refresh_lb_swatch()
         self._reload_presets()
         self._sync_rgb_ui_state()
-        self._sync_music_params()
-
-    def _make_music_slider(
-        self,
-        grid: QGridLayout,
-        row: int,
-        label: str,
-        mn: int,
-        mx: int,
-        val: int,
-        fmt: Callable[[int], str],
-    ) -> Tuple[QSlider, QLabel]:
-        grid.addWidget(QLabel(label), row, 0)
-        sld = QSlider(Qt.Horizontal)
-        sld.setRange(mn, mx)
-        sld.setValue(val)
-        lbl = QLabel(fmt(val))
-        lbl.setObjectName("MonoLabel")
-        lbl.setMinimumWidth(58)
-        sld.valueChanged.connect(lambda v, l=lbl, f=fmt: (l.setText(f(v)), self._sync_music_params()))
-        grid.addWidget(sld, row, 1)
-        grid.addWidget(lbl, row, 2)
-        return sld, lbl
 
     def _refresh_swatches(self) -> None:
         for idx, btn in enumerate(self.zone_btns):
@@ -4053,7 +3166,6 @@ class LightingPage(QWidget):
         self._apply_kbd_led()
 
     def _apply_rgb(self) -> None:
-        self.stop_music_sync()
         try:
             mode = self.cmb_mode.currentData()
             br = self.sld_bright.value()
@@ -4107,16 +3219,6 @@ class LightingPage(QWidget):
             "brightness": self.sld_bright.value(),
             "speed": self.sld_speed.value(),
             "zones": [list(c) for c in self.zone_colors],
-            "music": {
-                "mode": self.cmb_music_mode.currentData(),
-                "theme": self.cmb_music_theme.currentData(),
-                "speed": self.sld_m_speed.value() / 10.0,
-                "flash": self.sld_m_flash.value() / 100.0,
-                "brightness": self.sld_m_bright.value(),
-                "sensitivity": self.sld_m_sens.value() / 10.0,
-                "silence_threshold": self.sld_m_gate.value() * 0.0005,
-                "band_gains": [sp.value() for sp in self.music_gain_spins],
-            },
         }
         if self._snap and self._snap.perkey_rgb:
             data["perkey_colors"] = [list(c) for c in self.perkey_widget.colors]
@@ -4153,291 +3255,6 @@ class LightingPage(QWidget):
             self._apply_perkey_matrix()
         else:
             self._apply_rgb()
-
-    # ---- MusicalPredator Controls & Sync Loop ----
-
-    def _refresh_audio_sources(self) -> None:
-        prev = self.cmb_audio_src.currentData()
-        self.cmb_audio_src.clear()
-        for dev_id, label in LinuxAudioMonitor.list_sources():
-            self.cmb_audio_src.addItem(label, dev_id)
-        if prev:
-            idx = self.cmb_audio_src.findData(prev)
-            if idx >= 0:
-                self.cmb_audio_src.setCurrentIndex(idx)
-
-    def _apply_eq_gains(self, gains: Sequence[float]) -> None:
-        for idx, val in enumerate(gains[:4]):
-            self.music_gain_spins[idx].setValue(float(val))
-        self._sync_music_params()
-
-    def _set_music_zone_lock(self, zone_idx: int, rgb: Optional[RGBTuple]) -> None:
-        self._music_zone_locks[zone_idx] = rgb
-        btn = self.music_lock_btns[zone_idx]
-        if rgb is None:
-            btn.setText(f"Z{zone_idx + 1}: Sync")
-            btn.setStyleSheet("")
-        else:
-            btn.setText(f"Z{zone_idx + 1}: Locked")
-            lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
-            fg = "#000000" if lum > 140 else "#FFFFFF"
-            btn.setStyleSheet(f"background-color: rgb({rgb[0]},{rgb[1]},{rgb[2]}); color: {fg};")
-        self._sync_music_params()
-
-    def _toggle_music_zone_lock(self, zone_idx: int) -> None:
-        if self._music_zone_locks[zone_idx] is not None:
-            self._set_music_zone_lock(zone_idx, None)
-            return
-        c = QColorDialog.getColor(QColor(255, 0, 0), self, f"Lock Music Zone {zone_idx + 1} Color")
-        if c.isValid():
-            self._set_music_zone_lock(zone_idx, (c.red(), c.green(), c.blue()))
-
-    def _unlock_all_music_zones(self) -> None:
-        for z in range(4):
-            self._set_music_zone_lock(z, None)
-
-    def _apply_music_preset(self) -> None:
-        name = self.cmb_music_preset.currentData()
-        preset = MUSIC_PRESETS.get(name)
-        if not preset:
-            return
-        idx = self.cmb_music_mode.findData(preset["mode"])
-        if idx >= 0:
-            self.cmb_music_mode.setCurrentIndex(idx)
-        t_idx = self.cmb_music_theme.findData(preset["theme"])
-        if t_idx >= 0:
-            self.cmb_music_theme.setCurrentIndex(t_idx)
-        self.sld_m_speed.setValue(round(float(preset["speed"]) * 10))
-        self.sld_m_flash.setValue(round(float(preset["flash"]) * 100))
-        self.sld_m_sens.setValue(round(float(preset["sensitivity"]) * 10))
-        self.sld_m_gate.setValue(max(1, round(float(preset["silence_threshold"]) / 0.0005)))
-        self._apply_eq_gains(preset.get("band_gains", [1.0, 1.0, 1.0, 1.0]))
-        self._unlock_all_music_zones()
-        for z, col in (preset.get("zone_overrides") or {}).items():
-            self._set_music_zone_lock(int(z), tuple(col))  # type: ignore[arg-type]
-        self._sync_music_params()
-
-    def _sync_music_params(self) -> None:
-        mode = self.cmb_music_mode.currentData() or "Dynamic Studio EQ"
-        theme = self.cmb_music_theme.currentData() or "Auto (Album Cover)"
-        self.music_engine.reset_for_mode(mode)
-        self.music_engine.speed = self.sld_m_speed.value() / 10.0
-        self.music_engine.flash_intensity = self.sld_m_flash.value() / 100.0
-        self.music_engine.zone_overrides = dict(self._music_zone_locks)
-        pal = MUSIC_THEMES.get(theme)
-        if pal is not None:
-            # Static theme selected: apply it while preserving cached album palette.
-            self.music_engine.palette = list(pal)
-        elif theme == "Auto (Album Cover)":
-            # Album cover mode: restore the last-fetched album palette if we have
-            # one, so toggling sliders/mode doesn't revert to the default cyan.
-            cached = getattr(self, "_music_album_palette", None)
-            if cached:
-                self.music_engine.palette = list(cached)
-        if self._music_active and mode not in ("Static Album Art", "Static Album Dominant"):
-            if not getattr(self, "_audio_capture_active", False):
-                src = str(self.cmb_audio_src.currentData() or "") or None
-                if self.audio_monitor.start(device_name=src):
-                    self._audio_capture_active = True
-        self.audio_monitor.sensitivity = self.sld_m_sens.value() / 10.0
-        self.audio_monitor.silence_threshold = self.sld_m_gate.value() * 0.0005
-        self.audio_monitor.band_gains = [sp.value() for sp in self.music_gain_spins]
-
-    def _toggle_music_sync(self, checked: bool) -> None:
-        if checked:
-            self.stop_ambient_sync()
-            self._sync_music_params()
-            mode = self.music_engine.mode
-            needs_audio = mode not in ("Static Album Art", "Static Album Dominant")
-            if needs_audio:
-                src = str(self.cmb_audio_src.currentData() or "") or None
-                started = self.audio_monitor.start(device_name=src)
-                if not started:
-                    self.btn_music_toggle.setChecked(False)
-                    self._music_active = False
-                    self._audio_capture_active = False
-                    self.lbl_music_status.setText(self.audio_monitor.last_error or "Audio capture unavailable.")
-                    self._on_error(RuntimeError(self.audio_monitor.last_error or "Audio capture unavailable."))
-                    return
-                self._audio_capture_active = True
-            self._music_active = True
-            self._music_last_tick = time.monotonic()
-            self._music_last_zones = None
-            self.btn_music_toggle.setText("Stop Music Sync")
-            self.music_timer.start()
-        else:
-            self.stop_music_sync()
-
-    def stop_music_sync(self) -> None:
-        self._music_active = False
-        self._audio_capture_active = False
-        if self.music_timer.isActive():
-            self.music_timer.stop()
-        self.audio_monitor.stop()
-        if self.btn_music_toggle.isChecked():
-            self.btn_music_toggle.setChecked(False)
-        cap_status = "parec/pw-record ready" if LinuxAudioMonitor.is_capture_supported() else "audio capture unavailable (install parec or pw-record)"
-        self.btn_music_toggle.setText("Start Music Sync")
-        self.lbl_music_status.setText(f"Idle  •  {cap_status}")
-
-    def _tick_music_sync(self) -> None:
-        if not self._music_active or self._snap is None:
-            return
-        now = time.monotonic()
-        dt = now - self._music_last_tick
-        self._music_last_tick = now
-
-        track_lbl = "No Media Playing"
-        if (now - self._music_last_mpris) >= 1.5:
-            self._music_last_mpris = now
-            track_lbl, art_pal = self.mpris_monitor.poll_now_playing()
-            if art_pal and (self.cmb_music_theme.currentData() == "Auto (Album Cover)"):
-                self._music_album_palette = art_pal
-                self.music_engine.palette = art_pal
-        else:
-            track_lbl = self.mpris_monitor._last_track
-            if self.cmb_music_theme.currentData() == "Auto (Album Cover)":
-                async_pal = self.mpris_monitor.get_cached_palette() if hasattr(self.mpris_monitor, "get_cached_palette") else None
-                if isinstance(async_pal, list) and len(async_pal) == 4 and async_pal != getattr(self, "_music_album_palette", None):
-                    self._music_album_palette = async_pal
-                    self.music_engine.palette = async_pal
-
-        for idx, chip in enumerate(self._music_pal_chips):
-            if idx < len(self.music_engine.palette):
-                cr, cg, cb = self.music_engine.palette[idx]
-                chip.setStyleSheet(f"background-color: rgb({cr},{cg},{cb}); border: 1px solid #2C343D; border-radius: 3px;")
-
-        a_state = self.audio_monitor.get_state()
-        zones = self.music_engine.step(a_state, dt)
-        if self._music_last_zones is not None and self.music_engine.mode in ("Static Album Art", "Static Album Dominant"):
-            t = min(1.0, max(0.05, dt * 6.0))
-            zones = [_lerp_color(self._music_last_zones[i], zones[i], t) for i in range(4)]
-        br = self.sld_m_bright.value()
-        b_pct = [round(b * 100) for b in a_state.smoothed_bands]
-        art_status = getattr(self.mpris_monitor, "last_art_status", "")
-        art_suffix = f"  •  {art_status}" if isinstance(art_status, str) and art_status else ""
-        self.lbl_music_status.setText(
-            f"{track_lbl}{art_suffix}  •  BPM {a_state.bpm_estimate:.0f}  •  "
-            f"EQ [{b_pct[0]}%, {b_pct[1]}%, {b_pct[2]}%, {b_pct[3]}%]"
-        )
-
-        # Skip redundant hardware writes when frame is unchanged
-        if zones == self._music_last_zones and not a_state.is_beat:
-            return
-        self._music_last_zones = list(zones)
-
-        try:
-            if self._snap.perkey_rgb:
-                grid = map_4zone_to_grid(zones, rows=6, cols=21)
-                self.adapter.set_perkey_rgb(colors=grid, brightness=br)
-                self.perkey_widget.colors = grid
-                self.perkey_widget.refresh_colors()
-            elif self._snap.keyboard_mode in ("4zone", "3zone"):
-                self.adapter.set_rgb_zones(zones, brightness=br)
-                self.zone_colors = list(zones)
-                self._refresh_swatches()
-            elif self._snap.leds_path:
-                avg = map_4zone_to_n(zones, 1)[0]
-                lum = round(((avg[0] + avg[1] + avg[2]) / (3.0 * 255.0)) * br)
-                self.adapter.set_kbd_backlight_brightness(round((lum / 100.0) * self._snap.kbd_backlight_max), self._leds_path)
-
-            if self._snap.has_lightbar and self.chk_music_aux.isChecked():
-                lb_cols = map_auxiliary_colors(zones, led_count=2, is_beat=a_state.is_beat, brightness=br)
-                self.adapter.set_lightbar("static", rgb=lb_cols[0], speed=5, brightness=br, direction="rtl", zones=lb_cols)
-        except Exception as exc:
-            self.stop_music_sync()
-            self._on_error(exc)
-
-    def _on_ambient_smooth_changed(self, val: int) -> None:
-        s = val / 100.0
-        self.lbl_amb_smooth.setText(f"{s:.2f}")
-        self.ambient_sampler.smoothing = s
-
-    def _toggle_ambient_sync(self, checked: bool) -> None:
-        if checked:
-            self.stop_music_sync()
-            self.ambient_sampler.reset()
-            self.ambient_sampler.smoothing = self.sld_amb_smooth.value() / 100.0
-            self._ambient_active = True
-            self.btn_ambient_toggle.setText("Stop Ambient Sync")
-            self.ambient_timer.start()
-            self._tick_ambient_sync()
-        else:
-            self.stop_ambient_sync()
-
-    def stop_ambient_sync(self) -> None:
-        self._ambient_active = False
-        if self.ambient_timer.isActive():
-            self.ambient_timer.stop()
-        self.ambient_sampler.reset()
-        if self.btn_ambient_toggle.isChecked():
-            self.btn_ambient_toggle.setChecked(False)
-        self.btn_ambient_toggle.setText("Start Screen Sync")
-        self.lbl_ambient_status.setText("Matches your keyboard and lightbar to the dominant colors on your screen.")
-
-    def _update_ambient_swatches(self, palette: Any) -> None:
-        mapping = {
-            "seed": palette.seed_rgb,
-            "primary": palette.primary_led,
-            "secondary": palette.secondary_led,
-            "tertiary": palette.tertiary_led,
-        }
-        for key, rgb in mapping.items():
-            if key in self._ambient_swatches:
-                chip, hex_lbl = self._ambient_swatches[key]
-                r, g, b = rgb
-                chip.setStyleSheet(f"background-color: rgb({r},{g},{b}); border-radius: 4px;")
-                hex_lbl.setText(f"#{r:02X}{g:02X}{b:02X}")
-
-    def _tick_ambient_sync(self) -> None:
-        if not self._ambient_active or self._snap is None:
-            return
-
-        def _qt_grab() -> Any:
-            scr = QGuiApplication.primaryScreen()
-            return scr.grabWindow(0) if scr is not None else None
-
-        try:
-            palette, screen_grid = self.ambient_sampler.sample(qt_grab_fn=_qt_grab)
-            self._update_ambient_swatches(palette)
-            br = self.sld_amb_bright.value()
-            out = scale_ambient_for_system(
-                palette,
-                self._snap.keyboard_mode,
-                self._snap.zone_count,
-                self._snap.perkey_rgb,
-                self._snap.kbd_backlight_max,
-                brightness=br,
-                has_lightbar=self._snap.has_lightbar and self.chk_ambient_aux.isChecked(),
-                screen_grid=screen_grid,
-            )
-            self.lbl_ambient_status.setText(
-                f"Active  •  Hue {palette.hue:.0f}°  •  Mode: {KEYBOARD_MODE_LABELS.get(self._snap.keyboard_mode, self._snap.keyboard_mode)}"
-            )
-            if self._snap.perkey_rgb and out.perkey_grid is not None:
-                flat = [px for row in out.perkey_grid for px in row]
-                self.adapter.set_perkey_rgb(colors=flat, brightness=br)
-                self.perkey_widget.colors = flat
-                self.perkey_widget.refresh_colors()
-            elif self._snap.keyboard_mode in ("4zone", "3zone"):
-                self.adapter.set_rgb_zones(out.zones, brightness=br)
-                self.zone_colors = list(out.zones) + [(0, 0, 0)] * max(0, 4 - len(out.zones))
-                self._refresh_swatches()
-            elif self._snap.leds_path:
-                self.adapter.set_kbd_backlight_brightness(out.mono_brightness, self._leds_path)
-
-            if self._snap.has_lightbar and self.chk_ambient_aux.isChecked() and out.lightbar:
-                self.adapter.set_lightbar(
-                    "static",
-                    rgb=out.lightbar[0],
-                    speed=5,
-                    brightness=br,
-                    direction="rtl",
-                    zones=out.lightbar,
-                )
-        except Exception as exc:
-            self.stop_ambient_sync()
-            self._on_error(exc)
 
     def update_state(self, snap: GuiSnapshot) -> None:
         self._snap = snap
@@ -4518,12 +3335,6 @@ class LightingPage(QWidget):
             self.kbd_led_card.show()
         else:
             self.kbd_led_card.hide()
-
-        # Audio & Media Reactive Sync tab
-        self.lighting_tabs.setTabVisible(self._music_tab_idx, snap.supports_music_sync)
-        self.music_card.setVisible(snap.supports_music_sync)
-        self.chk_music_aux.setVisible(snap.has_lightbar)
-        self.btn_music_toggle.setEnabled(snap.writable or snap.perkey_hid_ready)
 
 
 class SystemSettingsPage(QWidget):
@@ -5697,10 +4508,6 @@ class PredatorSenseWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
-        if hasattr(self.lighting_page, "stop_music_sync"):
-            self.lighting_page.stop_music_sync()
-        if hasattr(self.lighting_page, "stop_ambient_sync"):
-            self.lighting_page.stop_ambient_sync()
         if self.tray_icon is not None:
             self.tray_icon.hide()
         if self._gui_notifier is not None:

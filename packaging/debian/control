@@ -28,10 +28,7 @@ Depends:
  ${python3:Depends}
 Recommends:
  linux-headers-amd64 | linux-headers-generic,
- pipewire-pulse | pulseaudio-utils,
- power-profiles-daemon,
- python3-numpy,
- python3-pil
+ power-profiles-daemon
 Provides: predator-sense-dkms
 Description: PredatorSense Linux driver, daemon, CLI, hotkey launcher, and GUI
  Native Linux kernel WMI driver (predator_sense via DKMS), privileged D-Bus

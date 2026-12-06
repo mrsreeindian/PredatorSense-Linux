@@ -34,19 +34,9 @@
   <url type="homepage">https://github.com/predatorsense-linux/predatorsense-linux</url>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="1.3.0" date="2026-11-27">
+    <release version="1.0.0" date="2026-12-06">
       <description>
-        <p>Added system tray minimize-to-tray, --minimized/--tray startup flag, login and boot autostart integration, and PolyForm Noncommercial 1.0.0 licensing for userspace with GPL-2.0-or-later for the kernel driver.</p>
-      </description>
-    </release>
-    <release version="1.2.0" date="2026-11-26">
-      <description>
-        <p>Major v1.2.0 release featuring a redesigned true-black PySide6 UI with smooth animations, SMBIOS Type 1 Serial Number and Acer SNID detection, M3 Tonal Spot ambient lighting, album-sync benchmark and fixes, Predator key launcher, full X11/Wayland support, and 6-distro / 6-init-system packaging.</p>
-      </description>
-    </release>
-    <release version="1.0.0" date="2026-11-25">
-      <description>
-        <p>Initial v1.0.0 release with multi-model support across Predator, Triton, and Nitro systems, capability-driven hardware controls, D-Bus daemon integration, and RTD3-aware GPU telemetry.</p>
+        <p>V1.0.0 release with multi-model support across Predator, Triton, and Nitro systems, capability-driven hardware controls, EC and USB HID RGB lighting, D-Bus/PolicyKit daemon integration, Predator key launcher, system tray and autostart support, RTD3-aware GPU telemetry, and 6-distro / 6-init-system packaging.</p>
       </description>
     </release>
   </releases>

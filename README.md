@@ -29,7 +29,7 @@ Check host readiness (distro, init system, kernel headers, Python dependencies, 
 sudo ./install.sh
 ```
 
-`install.sh` automatically detects your distribution (`/etc/os-release`) and init system (`systemd`, `openrc`, `runit`, `s6`, `dinit`, `sysvinit`; override with `--init <name>`), registers `predator_sense` via DKMS, blacklists conflicting `facer` in `/etc/modprobe.d/`, enables boot loading in `/etc/modules-load.d/`, installs `udev` rules (`ACTION=="add|change|bind"` + `hidraw` `uaccess`), installs the Python package (`predatorsense`, `predatorsense-gui`, `predatorsense-hotkey`, `predatorsensed`), configures and starts the `predatorsensed` service, reloads `power-profiles-daemon`, and installs desktop metadata.
+`install.sh` automatically detects your distribution (`/etc/os-release`) and init system (`systemd`, `openrc`, `runit`, `s6`, `dinit`, `sysvinit`; override with `--init <name>`), installs required system and Python prerequisites automatically (use `--skip-deps` to opt out), registers `predator_sense` via DKMS, blacklists conflicting `facer` in `/etc/modprobe.d/`, enables boot loading in `/etc/modules-load.d/`, installs `udev` rules (`ACTION=="add|change|bind"` + `hidraw` `uaccess`), installs the Python package (`predatorsense`, `predatorsense-gui`, `predatorsense-hotkey`, `predatorsensed`), configures and starts the `predatorsensed` service, reloads `power-profiles-daemon`, and installs desktop metadata.
 
 To uninstall cleanly (including `predatorsense-hotkey` user service/autostart):
 
@@ -49,7 +49,7 @@ Install prerequisites:
 sudo apt update && sudo apt install -y \
   build-essential dkms linux-headers-$(uname -r) \
   python3-gi python3-dbus python3-pip python3-build python3-installer \
-  python3-setuptools python3-wheel python3-pil python3-numpy \
+  python3-setuptools python3-wheel \
   polkitd dbus udev
 # Debian 13 (Trixie) / Testing / Sid:
 sudo apt install -y python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg
@@ -59,7 +59,7 @@ Then run `sudo ./install.sh`, or build a `.deb` package with DKMS:
 
 ```bash
 ./packaging/debian/build-deb.sh
-sudo apt install ./dist/predatorsense-linux_1.3.0-1_all.deb
+sudo apt install ./dist/predatorsense-linux_1.0.0-1_all.deb
 ```
 
 ### Ubuntu
@@ -71,7 +71,7 @@ sudo apt update && sudo apt install -y \
   build-essential dkms linux-headers-$(uname -r) \
   python3-pyside6.qtwidgets python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtsvg \
   python3-gi python3-dbus python3-pip python3-build python3-installer \
-  python3-setuptools python3-wheel python3-pil python3-numpy \
+  python3-setuptools python3-wheel \
   polkitd dbus udev
 ```
 
@@ -79,7 +79,7 @@ Then run `sudo ./install.sh`, or build and install the `.deb` package:
 
 ```bash
 ./packaging/debian/build-deb.sh
-sudo apt install ./dist/predatorsense-linux_1.3.0-1_all.deb
+sudo apt install ./dist/predatorsense-linux_1.0.0-1_all.deb
 ```
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS (`PKGBUILD`)
@@ -89,14 +89,14 @@ Install prerequisites (replace `linux-headers` with your kernel's headers packag
 ```bash
 sudo pacman -S --needed base-devel dkms linux-headers \
   pyside6 python-gobject python-dbus python-build python-installer \
-  python-setuptools python-wheel python-pillow python-numpy polkit dbus systemd
+  python-setuptools python-wheel polkit dbus systemd
 ```
 
 Build and install the Arch package:
 
 ```bash
 make dist
-cp dist/predatorsense-linux-1.3.0.tar.gz packaging/arch/
+cp dist/predatorsense-linux-1.0.0.tar.gz packaging/arch/
 cd packaging/arch
 makepkg -si
 ```
@@ -115,7 +115,7 @@ Install prerequisites:
 ```bash
 sudo dnf install -y @development-tools rpm-build dkms kernel-devel kernel-headers \
   python3-pyside6 python3-gobject python3-dbus python3-build python3-devel \
-  python3-setuptools python3-wheel python3-pillow python3-numpy polkit dbus systemd-udev \
+  python3-setuptools python3-wheel polkit dbus systemd-udev \
   pyproject-rpm-macros systemd-rpm-macros
 ```
 
@@ -124,9 +124,9 @@ Either run `sudo ./install.sh`, or build and install the Fedora RPM:
 ```bash
 make dist
 mkdir -p ~/rpmbuild/SOURCES
-cp dist/predatorsense-linux-1.3.0.tar.gz ~/rpmbuild/SOURCES/
+cp dist/predatorsense-linux-1.0.0.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -bb packaging/fedora/predatorsense-linux.spec
-sudo dnf install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.3.0-1*.rpm
+sudo dnf install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.0.0-1*.rpm
 sudo systemctl enable --now predatorsensed.service
 ```
 
@@ -138,7 +138,7 @@ Install prerequisites:
 sudo zypper install -y -t pattern devel_basis
 sudo zypper install -y rpm-build dkms kernel-devel kernel-default-devel \
   python3-pyside6 python3-gobject python3-dbus-python python3-build \
-  python3-installer python3-setuptools python3-wheel python3-Pillow python3-numpy \
+  python3-installer python3-setuptools python3-wheel \
   polkit dbus-1 systemd udev systemd-rpm-macros fdupes
 ```
 
@@ -147,9 +147,9 @@ Either run `sudo ./install.sh`, or build and install the openSUSE RPM:
 ```bash
 make dist
 mkdir -p ~/rpmbuild/SOURCES
-cp dist/predatorsense-linux-1.3.0.tar.gz ~/rpmbuild/SOURCES/
+cp dist/predatorsense-linux-1.0.0.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -bb packaging/opensuse/predatorsense-linux.spec
-sudo zypper install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.3.0-0.noarch.rpm
+sudo zypper install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.0.0-0.noarch.rpm
 sudo systemctl enable --now predatorsensed.service
 ```
 
@@ -161,10 +161,10 @@ Ensure kernel sources/headers are configured at `/usr/src/linux`, then install p
 sudo emerge --ask \
   sys-kernel/dkms dev-python/pyside6 dev-python/pygobject dev-python/dbus-python \
   dev-python/build dev-python/installer dev-python/setuptools dev-python/wheel \
-  dev-python/pillow dev-python/numpy sys-auth/polkit sys-apps/dbus virtual/udev
+  sys-auth/polkit sys-apps/dbus virtual/udev
 ```
 
-Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via the ebuild in `packaging/gentoo/predatorsense-linux-1.3.0.ebuild` (copying `packaging/gentoo/files/predatorsensed.initd` into `files/` in your local overlay).
+Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via the ebuild in `packaging/gentoo/predatorsense-linux-1.0.0.ebuild` (copying `packaging/gentoo/files/predatorsensed.initd` into `files/` in your local overlay).
 
 ---
 

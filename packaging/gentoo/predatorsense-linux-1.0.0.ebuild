@@ -86,9 +86,6 @@ pkg_postinst() {
 	elog "  OpenRC : rc-update add predatorsensed default && rc-service predatorsensed start"
 
 	optfeature "platform_profile power mode integration" sys-power/power-profiles-daemon
-	optfeature "audio-reactive music-sync RGB lighting" media-video/pipewire
-	optfeature "music-sync FFT spectrum analysis" dev-python/numpy
-	optfeature "music-sync album cover palette extraction" dev-python/pillow
 }
 
 pkg_postrm() {

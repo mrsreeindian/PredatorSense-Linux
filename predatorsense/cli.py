@@ -50,7 +50,7 @@ def cmd_analyze(client: BackendClient, as_json: bool = False) -> int:
     kbd_mode = light.get("keyboard_mode") or ("4zone" if light.get("ec_4zone") else "unknown")
     print(
         f"Keyboard RGB  : mode={kbd_mode}  perkey={bool(light.get('perkey_rgb'))}  "
-        f"ec_4zone={light['ec_4zone']}  music_sync={bool(light.get('supports_music_sync'))}"
+        f"ec_4zone={light['ec_4zone']}"
     )
     print(
         f"Lightbar      : {light.get('lightbar_transport') or ('ec_wmi' if light.get('ec_lightbar') else 'none')}"

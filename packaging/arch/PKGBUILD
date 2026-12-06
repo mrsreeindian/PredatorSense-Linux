@@ -1,6 +1,6 @@
 # Maintainer: PredatorSense Linux Contributors
 pkgname=predatorsense-linux
-pkgver=1.3.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="Linux kernel driver, system daemon, CLI, and PySide6 GUI for Acer Predator, Triton, and Nitro laptops"
 arch=('x86_64')
@@ -24,9 +24,6 @@ makedepends=(
 optdepends=(
     'linux-headers: build predator_sense DKMS module for default kernel'
     'power-profiles-daemon: desktop platform_profile power mode integration'
-    'pipewire-pulse: audio-reactive music-sync RGB lighting capture'
-    'python-numpy: low-latency FFT spectrum analysis for music-sync lighting'
-    'python-pillow: album cover palette extraction for music-sync lighting'
 )
 provides=('predator-sense-dkms')
 conflicts=('predator-sense-dkms')
