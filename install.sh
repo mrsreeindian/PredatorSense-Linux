@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="predator-sense"
-PKG_VERSION="1.0.0"
+PKG_VERSION="1.0.1"
 APP_ID="org.predatorsense.PredatorSense"
 OS_RELEASE_PATH="${OS_RELEASE_PATH:-/etc/os-release}"
 
@@ -1038,8 +1038,28 @@ install_python_pkg() {
         exit 1
     fi
 
+    local scripts_dir purelib_dir platlib_dir
+    scripts_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+    purelib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    platlib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')"
+
+    # Clean previous entrypoints and package files so `python3 -m installer`
+    # upgrades cleanly without FileExistsError and leaves no stale modules.
+    local bin_name lib_dir
+    for bin_name in predatorsense predatorsense-cli predatorsense-gui predatorsense-hotkey predatorsensed; do
+        rm -f "${scripts_dir}/${bin_name}" "/usr/bin/${bin_name}" "/usr/local/bin/${bin_name}"
+    done
+    for lib_dir in "${purelib_dir}" "${platlib_dir}"; do
+        [[ -n "${lib_dir}" && -d "${lib_dir}" ]] || continue
+        rm -rf "${lib_dir}/predatorsense" "${lib_dir}"/predatorsense_linux-*.dist-info "${lib_dir}"/predatorsense_linux-*.egg-info
+    done
+
     if python3 -m installer --help >/dev/null 2>&1; then
-        python3 -m installer --destdir=/ "${wheel_file}"
+        local installer_flags=(--destdir=/)
+        if python3 -m installer --help 2>&1 | grep -q -- "--overwrite-existing"; then
+            installer_flags+=(--overwrite-existing)
+        fi
+        python3 -m installer "${installer_flags[@]}" "${wheel_file}"
     elif python3 -m pip --help >/dev/null 2>&1; then
         local pip_flags=(--no-index --no-deps --no-build-isolation --force-reinstall)
         local stdlib_dir

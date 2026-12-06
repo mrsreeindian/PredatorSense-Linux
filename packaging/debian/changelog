@@ -1,3 +1,10 @@
+predatorsense-linux (1.0.1-1) unstable; urgency=medium
+
+  * Fix install.sh Python wheel reinstall FileExistsError when prior
+    predatorsense scripts or site-packages files already exist.
+
+ -- mrsreeindian <mrsreeindian@gmail.com>  Sun, 06 Dec 2026 16:25:00 +0530
+
 predatorsense-linux (1.0.0-1) unstable; urgency=medium
 
   * Release V1.0.0: Kernel WMI/hwmon/platform_profile driver (predator_sense),

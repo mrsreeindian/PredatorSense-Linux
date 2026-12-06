@@ -6,19 +6,19 @@ export PYBUILD_NAME=predatorsense-linux
 	dh $@ --with python3,dkms --buildsystem=pybuild
 
 override_dh_dkms:
-	dh_dkms -V 1.0.0
+	dh_dkms -V 1.0.1
 
 override_dh_auto_install:
 	dh_auto_install
 
 	# DKMS kernel module sources
-	install -dm755 debian/predatorsense-linux/usr/src/predator-sense-1.0.0/kernel
+	install -dm755 debian/predatorsense-linux/usr/src/predator-sense-1.0.1/kernel
 	install -Dm644 dkms.conf \
-		debian/predatorsense-linux/usr/src/predator-sense-1.0.0/dkms.conf
+		debian/predatorsense-linux/usr/src/predator-sense-1.0.1/dkms.conf
 	install -Dm644 kernel/Makefile \
-		debian/predatorsense-linux/usr/src/predator-sense-1.0.0/kernel/Makefile
+		debian/predatorsense-linux/usr/src/predator-sense-1.0.1/kernel/Makefile
 	install -Dm644 kernel/predator_sense.c \
-		debian/predatorsense-linux/usr/src/predator-sense-1.0.0/kernel/predator_sense.c
+		debian/predatorsense-linux/usr/src/predator-sense-1.0.1/kernel/predator_sense.c
 
 	# modprobe.d and modules-load.d
 	install -Dm644 kernel/predator-sense.modprobe.conf \

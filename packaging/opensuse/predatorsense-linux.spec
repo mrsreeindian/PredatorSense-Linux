@@ -1,7 +1,7 @@
 %define dkms_name predator-sense
 
 Name:           predatorsense-linux
-Version:        1.0.0
+Version:        1.0.1
 Release:        0
 Summary:        Linux kernel driver, daemon, CLI, hotkey launcher, and PySide6 GUI for Acer Predator/Nitro laptops
 License:        GPL-3.0-or-later AND GPL-2.0-or-later
@@ -115,5 +115,8 @@ udevadm control --reload-rules >/dev/null 2>&1 || :
 %{_datadir}/icons/hicolor/scalable/apps/org.predatorsense.PredatorSense.svg
 
 %changelog
+* Sun Dec 06 2026 mrsreeindian <mrsreeindian@gmail.com> - 1.0.1-0
+- Fix install.sh Python wheel reinstall FileExistsError on existing entrypoints.
+
 * Sun Dec 06 2026 mrsreeindian <mrsreeindian@gmail.com> - 1.0.0-0
 - Release V1.0.0 with DKMS driver, predatorsensed, CLI, hotkey launcher, and GUI.

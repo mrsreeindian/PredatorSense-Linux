@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PKG_NAME="predator-sense"
-PKG_VERSION="1.0.0"
+PKG_VERSION="1.0.1"
 APP_ID="org.predatorsense.PredatorSense"
 HOTKEY_SERVICE="predatorsense-hotkey.service"
 HOTKEY_DESKTOP="org.predatorsense.PredatorSense.hotkey.desktop"
@@ -221,15 +221,27 @@ done
 
 log "Uninstalling Python package predatorsense-linux..."
 if [[ ${DRY_RUN} -eq 1 ]]; then
-    echo "[dry-run] Uninstall predatorsense-linux Python package via pip"
-elif python3 -m pip --help >/dev/null 2>&1; then
-    pip_flags=(-y)
-    stdlib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
-    if [[ -f "${stdlib_dir}/EXTERNALLY-MANAGED" ]] && \
-       python3 -m pip uninstall --help 2>&1 | grep -q -- "--break-system-packages"; then
-        pip_flags+=(--break-system-packages)
+    echo "[dry-run] Uninstall predatorsense-linux Python package and entrypoints"
+else
+    if python3 -m pip --help >/dev/null 2>&1; then
+        pip_flags=(-y)
+        stdlib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
+        if [[ -f "${stdlib_dir}/EXTERNALLY-MANAGED" ]] && \
+           python3 -m pip uninstall --help 2>&1 | grep -q -- "--break-system-packages"; then
+            pip_flags+=(--break-system-packages)
+        fi
+        python3 -m pip uninstall "${pip_flags[@]}" predatorsense-linux 2>/dev/null || true
     fi
-    python3 -m pip uninstall "${pip_flags[@]}" predatorsense-linux 2>/dev/null || true
+    scripts_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))' 2>/dev/null || true)"
+    purelib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))' 2>/dev/null || true)"
+    platlib_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))' 2>/dev/null || true)"
+    for bin_name in predatorsense predatorsense-cli predatorsense-gui predatorsense-hotkey predatorsensed; do
+        rm -f "${scripts_dir}/${bin_name}" "/usr/bin/${bin_name}" "/usr/local/bin/${bin_name}"
+    done
+    for lib_dir in "${purelib_dir}" "${platlib_dir}"; do
+        [[ -n "${lib_dir}" && -d "${lib_dir}" ]] || continue
+        rm -rf "${lib_dir}/predatorsense" "${lib_dir}"/predatorsense_linux-*.dist-info "${lib_dir}"/predatorsense_linux-*.egg-info
+    done
 fi
 
 if command -v depmod >/dev/null 2>&1; then

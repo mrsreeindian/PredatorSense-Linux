@@ -34,6 +34,11 @@
   <url type="homepage">https://github.com/predatorsense-linux/predatorsense-linux</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.1" date="2026-12-06">
+      <description>
+        <p>Fixed install.sh failing with FileExistsError during reinstall/upgrade when previous Python entrypoints already existed, and improved uninstall.sh Python package cleanup.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-06">
       <description>
         <p>V1.0.0 release with multi-model support across Predator, Triton, and Nitro systems, capability-driven hardware controls, EC and USB HID RGB lighting, D-Bus/PolicyKit daemon integration, Predator key launcher, system tray and autostart support, RTD3-aware GPU telemetry, and 6-distro / 6-init-system packaging.</p>

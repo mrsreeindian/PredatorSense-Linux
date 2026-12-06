@@ -25,11 +25,11 @@ Check host readiness (distro, init system, kernel headers, Python dependencies, 
 
 ### Install from GitHub Release (Driver + Daemon + CLI + Hotkey + GUI)
 
-Download and extract `predatorsense-linux-1.0.0.tar.gz` from GitHub Releases, then run:
+Download and extract `predatorsense-linux-1.0.1.tar.gz` from GitHub Releases, then run:
 
 ```bash
-tar -xzf predatorsense-linux-1.0.0.tar.gz
-cd predatorsense-linux-1.0.0
+tar -xzf predatorsense-linux-1.0.1.tar.gz
+cd predatorsense-linux-1.0.1
 sudo ./install.sh
 ```
 
@@ -63,7 +63,7 @@ Then run `sudo ./install.sh`, or build a `.deb` package with DKMS:
 
 ```bash
 ./packaging/debian/build-deb.sh
-sudo apt install ./dist/predatorsense-linux_1.0.0-1_all.deb
+sudo apt install ./dist/predatorsense-linux_1.0.1-1_all.deb
 ```
 
 ### Ubuntu
@@ -83,7 +83,7 @@ Then run `sudo ./install.sh`, or build and install the `.deb` package:
 
 ```bash
 ./packaging/debian/build-deb.sh
-sudo apt install ./dist/predatorsense-linux_1.0.0-1_all.deb
+sudo apt install ./dist/predatorsense-linux_1.0.1-1_all.deb
 ```
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
@@ -106,9 +106,9 @@ Either run `sudo ./install.sh`, or build and install the Fedora RPM:
 ```bash
 make dist
 mkdir -p ~/rpmbuild/SOURCES
-cp dist/predatorsense-linux-1.0.0.tar.gz ~/rpmbuild/SOURCES/
+cp dist/predatorsense-linux-1.0.1.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -bb packaging/fedora/predatorsense-linux.spec
-sudo dnf install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.0.0-1*.rpm
+sudo dnf install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.0.1-1*.rpm
 sudo systemctl enable --now predatorsensed.service
 ```
 
@@ -129,9 +129,9 @@ Either run `sudo ./install.sh`, or build and install the openSUSE RPM:
 ```bash
 make dist
 mkdir -p ~/rpmbuild/SOURCES
-cp dist/predatorsense-linux-1.0.0.tar.gz ~/rpmbuild/SOURCES/
+cp dist/predatorsense-linux-1.0.1.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -bb packaging/opensuse/predatorsense-linux.spec
-sudo zypper install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.0.0-0.noarch.rpm
+sudo zypper install ~/rpmbuild/RPMS/noarch/predatorsense-linux-1.0.1-0.noarch.rpm
 sudo systemctl enable --now predatorsensed.service
 ```
 
@@ -146,7 +146,7 @@ sudo emerge --ask \
   sys-auth/polkit sys-apps/dbus virtual/udev
 ```
 
-Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via the ebuild in `packaging/gentoo/predatorsense-linux-1.0.0.ebuild` (copying `packaging/gentoo/files/predatorsensed.initd` into `files/` in your local overlay).
+Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via the ebuild in `packaging/gentoo/predatorsense-linux-1.0.1.ebuild` (copying `packaging/gentoo/files/predatorsensed.initd` into `files/` in your local overlay).
 
 ---
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "predatorsense-linux"
-version = "1.0.0"
+version = "1.0.1"
 description = "Linux kernel driver, system daemon, CLI, and PySide6 GUI for Acer Predator, Triton, and Nitro laptops"
 readme = "README.md"
 requires-python = ">=3.10"

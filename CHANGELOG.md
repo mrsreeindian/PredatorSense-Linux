@@ -2,6 +2,12 @@
 
 All notable changes to `predatorsense-linux` are documented in this file.
 
+## [1.0.1] - 2026-12-06
+
+### Fixed
+- **Installer (`install.sh`)**: Fixed `FileExistsError: File already exists: /usr/bin/predatorsense` when running `python3 -m installer` over an existing installation by cleaning previous `predatorsense*` scripts and `site-packages`/`dist-packages` entries beforehand and passing `--overwrite-existing` when supported.
+- **Uninstaller (`uninstall.sh`)**: Added fallback cleanup of `predatorsense*` scripts and `site-packages`/`dist-packages` files when `pip` is unavailable.
+
 ## [1.0.0] - 2026-12-06
 
 ### Added
