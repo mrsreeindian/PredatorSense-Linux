@@ -38,18 +38,6 @@ pip-wheel-metadata/
 htmlcov/
 *.whl
 
-# Flatpak build & repo artifacts
-.flatpak-builder/
-repo/
-_build/
-*.flatpak
-*.flatpakref
-
-# Arch / makepkg artifacts
-pkg/
-src/
-*.pkg.tar.*
-
 # Editor & OS metadata
 .DS_Store
 *.swp

@@ -4448,14 +4448,6 @@ class PredatorSenseWindow(QMainWindow):
 
     def _on_setup_pkexec(self) -> None:
         init_name, pkexec_cmd, human_cmd = _detect_init_system()
-        if Path("/.flatpak-info").exists():
-            self._show_error(
-                RuntimeError(
-                    f"Running inside Flatpak sandbox. Run `{human_cmd}` "
-                    "(or `sudo ./install.sh --host-only`) on the host."
-                )
-            )
-            return
         pkexec = shutil.which("pkexec")
         if not pkexec or not pkexec_cmd:
             self._show_error(RuntimeError(f"Cannot auto-start on {init_name}. Run `{human_cmd}`."))

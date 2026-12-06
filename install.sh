@@ -37,7 +37,7 @@ Supported init systems:
 Options:
   --host-only   Install kernel driver, udev rules, modprobe/modules-load,
                 predatorsensed service/D-Bus/polkit, and Python daemon package
-                without desktop entry/icon (recommended companion for Flatpak)
+                without desktop entry/icon
   --dry-run     Print planned commands and verify source files without modifying
                 the system (does not require root)
   --check       Inspect and print host readiness, distro detection, paths, and
@@ -753,7 +753,7 @@ check_host_readiness() {
     fi
 
     echo "Tools:"
-    for cmd in dkms make gcc clang python3 systemctl rc-service udevadm pkexec dbus-daemon powerprofilesctl flatpak update-desktop-database gtk-update-icon-cache predatorsense-hotkey; do
+    for cmd in dkms make gcc clang python3 systemctl rc-service udevadm pkexec dbus-daemon powerprofilesctl update-desktop-database gtk-update-icon-cache predatorsense-hotkey; do
         if command -v "${cmd}" >/dev/null 2>&1; then
             echo "  [OK] ${cmd} ($(command -v "${cmd}"))"
         else
@@ -1105,7 +1105,7 @@ if [[ ${HOST_ONLY} -eq 0 ]]; then
         fi
     fi
 else
-    log "Host-only mode: skipped desktop entry, metainfo, and icon (for Flatpak companion setup)."
+    log "Host-only mode: skipped desktop entry, metainfo, and icon."
 fi
 
 log "Installation complete."

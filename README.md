@@ -11,7 +11,7 @@ Native Linux kernel WMI driver (`predator_sense`), privileged system service (`p
   - 4-zone EC RGB keyboards (`EC\ACPI1`) and chassis lightbars (`EC\ACPI2`)
   - USB HID RGB controllers (`04F2` Chicony, `05AF` Sunrex per-key, `0D62` Darfon) via `/dev/hidraw*` with `uaccess` permissions
 - **Hardware Toggles**: LCD overdrive, GPU mode, 80% battery charge limit, Windows key lock, 30-second backlight timeout, USB charging, boot sound/logo, and Turbo LED (exposed dynamically when supported by hardware).
-- **System Daemon (`predatorsensed`)**: Idle-zero-CPU D-Bus (`org.predatorsense.Daemon`) and PolicyKit service enabling unprivileged native and Flatpak clients across **systemd, OpenRC, runit, s6, dinit, and sysvinit**.
+- **System Daemon (`predatorsensed`)**: Idle-zero-CPU D-Bus (`org.predatorsense.Daemon`) and PolicyKit service enabling unprivileged desktop clients across **systemd, OpenRC, runit, s6, dinit, and sysvinit**.
 - **Predator Key Launcher (`predatorsense-hotkey`)**: Listens for the hardware Predator key (`XF86Launch3` / `KEY_PROG3`) and raises or launches `predatorsense-gui` on both **X11 and Wayland**.
 
 ## Quick Check & Standard Installation
@@ -23,9 +23,13 @@ Check host readiness (distro, init system, kernel headers, Python dependencies, 
 ./install.sh --dry-run
 ```
 
-### Standard Host Install (Driver + Daemon + CLI + Hotkey + GUI)
+### Install from GitHub Release (Driver + Daemon + CLI + Hotkey + GUI)
+
+Download and extract `predatorsense-linux-1.0.0.tar.gz` from GitHub Releases, then run:
 
 ```bash
+tar -xzf predatorsense-linux-1.0.0.tar.gz
+cd predatorsense-linux-1.0.0
 sudo ./install.sh
 ```
 
@@ -82,31 +86,9 @@ Then run `sudo ./install.sh`, or build and install the `.deb` package:
 sudo apt install ./dist/predatorsense-linux_1.0.0-1_all.deb
 ```
 
-### Arch Linux / CachyOS / Manjaro / EndeavourOS (`PKGBUILD`)
+### Arch Linux / CachyOS / Manjaro / EndeavourOS
 
-Install prerequisites (replace `linux-headers` with your kernel's headers package, e.g. `linux-cachyos-headers` or `linux-lts-headers`):
-
-```bash
-sudo pacman -S --needed base-devel dkms linux-headers \
-  pyside6 python-gobject python-dbus python-build python-installer \
-  python-setuptools python-wheel polkit dbus systemd
-```
-
-Build and install the Arch package:
-
-```bash
-make dist
-cp dist/predatorsense-linux-1.0.0.tar.gz packaging/arch/
-cd packaging/arch
-makepkg -si
-```
-
-Enable the system daemon and reload `power-profiles-daemon`:
-
-```bash
-sudo systemctl enable --now predatorsensed.service
-sudo systemctl try-restart power-profiles-daemon.service
-```
+Run `sudo ./install.sh` from the extracted GitHub Release tarball (automatically installs `base-devel`, `dkms`, matching kernel headers, `pyside6`, `python-gobject`, `python-dbus`, and system dependencies via `pacman`).
 
 ### Fedora (RPM + DKMS)
 
@@ -182,21 +164,6 @@ Either run `sudo ./install.sh` (auto-detects systemd or OpenRC), or install via 
 | **sysvinit** | `daemon/sysvinit/predatorsensed` | `update-rc.d predatorsensed defaults && service predatorsensed start` |
 
 ---
-
-## Flatpak (Sandboxed GUI + Companion Host Driver/Daemon)
-
-Build and install the Flatpak bundle (`org.predatorsense.PredatorSense`, targeting Freedesktop `25.08`) along with the companion host kernel driver and `predatorsensed` service:
-
-```bash
-./flatpak/build-flatpak.sh
-./flatpak/install-flatpak.sh
-```
-
-Or install only the host driver and daemon manually for Flatpak:
-
-```bash
-sudo ./install.sh --host-only
-```
 
 ## CLI Usage
 

@@ -3,7 +3,7 @@ PREFIX ?= /usr
 VERSION := 1.0.0
 APP_ID := org.predatorsense.PredatorSense
 
-.PHONY: all module test check install install-host dry-run uninstall flatpak-build flatpak-install dist clean
+.PHONY: all module test check install install-host dry-run uninstall dist clean
 
 all: module
 
@@ -27,12 +27,6 @@ install-host:
 
 uninstall:
 	./uninstall.sh --prefix "$(PREFIX)"
-
-flatpak-build:
-	./flatpak/build-flatpak.sh
-
-flatpak-install:
-	./flatpak/install-flatpak.sh
 
 dist:
 	mkdir -p dist
