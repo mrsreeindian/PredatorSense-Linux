@@ -151,7 +151,7 @@ def encode_static_zone_u64(zone_index: int, rgb: Tuple[int, int, int]) -> int:
     for c in (r, g, b):
         if not (0 <= c <= 255):
             raise ValueError(f"RGB component must be 0..255, got {c}")
-    return (r << 24) | (g << 16) | (b << 8) | (1 << zone_index)
+    return (b << 24) | (g << 16) | (r << 8) | (1 << zone_index)
 
 
 def encode_lightbar_zone_u64(zone_index: int, rgb: Tuple[int, int, int], brightness: int = 100) -> int:

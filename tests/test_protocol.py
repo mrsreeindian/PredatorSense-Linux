@@ -40,9 +40,9 @@ class ProtocolTests(unittest.TestCase):
             encode_effect_payload(1, 5, 101, 1, (0, 0, 0))
 
     def test_encode_static_zone_u64(self) -> None:
-        # Zone 2 (0-based index 1 -> bitmask 0x02), RGB=(0xAA, 0xBB, 0xCC)
+        # Zone 2 (0-based index 1 -> bitmask 0x02), RGB=(0xAA, 0xBB, 0xCC) -> (B<<24)|(G<<16)|(R<<8)|mask
         val = encode_static_zone_u64(1, (0xAA, 0xBB, 0xCC))
-        self.assertEqual(val, 0xAABBCC02)
+        self.assertEqual(val, 0xCCBBAA02)
 
     def test_encode_fan_behavior_phn16_71(self) -> None:
         # PHN16-71: CPU (bit 0, shift 16) + GPU1 (bit 3, shift 22)

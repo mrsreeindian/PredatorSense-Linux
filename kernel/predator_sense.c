@@ -960,9 +960,10 @@ static int ps_set_kbd_static_zones(struct ps_data *data, u8 brightness, const u8
 		if (!need_init && memcmp(data->zone_colors[z], colors[z], 3) == 0)
 			continue;
 
-		val = ((u64)colors[z][0] << 24) |
+		/* Acer EC 4-zone SetGamingRgbKb: byte 0 = zone bit, byte 1 = R, byte 2 = G, byte 3 = B */
+		val = ((u64)colors[z][2] << 24) |
 		      ((u64)colors[z][1] << 16) |
-		      ((u64)colors[z][2] << 8)  |
+		      ((u64)colors[z][0] << 8)  |
 		      BIT(z);
 		ret = ps_wmi_eval_u64(data, PS_WMI_SET_GAMING_RGB_KB, val, NULL);
 		if (ret)
@@ -2704,4 +2705,4 @@ module_exit(ps_exit);
 MODULE_AUTHOR("PredatorSense Linux Port");
 MODULE_DESCRIPTION("Acer PredatorSense 5.x WMI Driver (Predator, Triton, Nitro)");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("1.0.1");
+MODULE_VERSION("1.0.2");

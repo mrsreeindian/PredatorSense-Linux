@@ -1,3 +1,10 @@
+predatorsense-linux (1.0.2-1) unstable; urgency=medium
+
+  * Fix SetGamingRgbKb Red/Blue byte order in kernel/predator_sense.c so
+    4-zone Quick Palette and static RGB colors display accurately.
+
+ -- mrsreeindian <mrsreeindian@gmail.com>  Sun, 06 Dec 2026 16:30:00 +0530
+
 predatorsense-linux (1.0.1-1) unstable; urgency=medium
 
   * Fix install.sh Python wheel reinstall FileExistsError when prior

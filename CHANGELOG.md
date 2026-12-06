@@ -2,6 +2,11 @@
 
 All notable changes to `predatorsense-linux` are documented in this file.
 
+## [1.0.2] - 2026-12-06
+
+### Fixed
+- **4-Zone EC RGB Static Color Encoding (`kernel/predator_sense.c`, `predatorsense/protocol.py`)**: Fixed swapped Red and Blue channels in `SetGamingRgbKb` (`(B << 24) | (G << 16) | (R << 8) | BIT(z)` instead of `(R << 24) | (G << 16) | (B << 8) | BIT(z)`), resolving Quick Palette and static zone colors appearing with R/B swapped on hardware.
+
 ## [1.0.1] - 2026-12-06
 
 ### Fixed

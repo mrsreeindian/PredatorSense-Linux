@@ -22,7 +22,7 @@ Reverse-engineered via Ghidra 12.2 from `PredatorSense_Acer_5.2.109_W11x64`:
 | `2` | `SetGamingLED` | `u8[8/12/16]` or `u64` | `u32` | Zone enable (`[8,0,0,0,0,0x0F,...]`), Turbo LED (`0x10001` on, `0x00001` off) |
 | `4` | `GetGamingLED` | `u32` | `u64` | Turbo LED status: `(out >> 8) & 3` when `(out & 0xFF) == 0` |
 | `5` | `GetGamingSysInfo` | `u32` | `u64` | Capabilities & telemetry (temps, fan RPMs, battery boost) |
-| `6` | `SetGamingRgbKb` | `u64` | `u32` | Per-zone static RGB: `((R << 16 \| G << 8 \| B) << 8) \| (1 << zone)` |
+| `6` | `SetGamingRgbKb` | `u64` | `u32` | Per-zone static RGB: `((B << 16 \| G << 8 \| R) << 8) \| (1 << zone)` |
 | `14` | `SetGamingFanBehavior` | `u64` | `u32` | Fan mode bitmask (Auto=1, Turbo=2, Manual=3) |
 | `15` | `GetGamingFanBehavior` | `u32` | `u64` | Current fan mode bitmask |
 | `16` | `SetGamingFanSpeed` | `u64` | `u32` | `(pct << 8) \| fan_id` |
@@ -82,4 +82,4 @@ Reverse-engineered via Ghidra 12.2 from `PredatorSense_Acer_5.2.109_W11x64`:
 - **Static Per-Zone RGB (`SetGamingRgbKb`, method 6, `u64`):**
   - First call `SetGamingLED` (method `2`) to turn zones on (`byte[0]=8`, `byte[5]=0x0F`, length 8/12/16 per SMBIOS Type 172)
   - Then call `SetGamingKBBacklight` (method `20`) with `mode=0`, `brightness`, `[8]=0x03`, `[9]=0x01`
-  - Then for each zone `z` (`0..3`): `SetGamingRgbKb(((R << 24) | (G << 16) | (B << 8) | (1 << z)))`
+  - Then for each zone `z` (`0..3`): `SetGamingRgbKb(((B << 24) | (G << 16) | (R << 8) | (1 << z)))`
