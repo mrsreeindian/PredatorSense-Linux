@@ -2,8 +2,8 @@ Scope:
   This GNU General Public License, Version 2 (GPL-2.0-or-later) applies to the
   Linux kernel WMI driver in `kernel/predator_sense.c` (as required by
   `MODULE_LICENSE("GPL")` / `EXPORT_SYMBOL_GPL`). The userspace application,
-  daemon, CLI, hotkey launcher, and tools are licensed under the PolyForm
-  Noncommercial License 1.0.0; see `../LICENSE`.
+  daemon, CLI, hotkey launcher, and tools are licensed under the GNU General
+  Public License, Version 3 or later (GPL-3.0-or-later); see `../LICENSE`.
 
 ================================================================================
 

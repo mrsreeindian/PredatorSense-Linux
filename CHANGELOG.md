@@ -22,4 +22,4 @@ All notable changes to `predatorsense-linux` are documented in this file.
   - `install.sh` with automatic distro/init detection and prerequisite installation (`apt-get`, `pacman`, `dnf`, `zypper`, `emerge`), DKMS registration, `facer` blacklisting, `udev` rules, and `uninstall.sh`.
   - Packaging definitions for Arch/CachyOS (`PKGBUILD`), Debian/Ubuntu (`debian/`), Fedora (`predatorsense-linux.spec`), openSUSE (`predatorsense-linux.spec`), Gentoo (`predatorsense-linux-1.0.0.ebuild`), and Flatpak (`flatpak/`).
 - **Licensing**:
-  - Userspace application, daemon, CLI, hotkey launcher, packaging, and tools under `PolyForm-Noncommercial-1.0.0` (`LICENSE`); kernel driver (`kernel/predator_sense.c`) under `GPL-2.0-or-later` (`kernel/LICENSE`).
+  - Userspace application, daemon, CLI, hotkey launcher, packaging, and tools under `GPL-3.0-or-later` (`LICENSE`); kernel driver (`kernel/predator_sense.c`) under `GPL-2.0-or-later` (`kernel/LICENSE`).

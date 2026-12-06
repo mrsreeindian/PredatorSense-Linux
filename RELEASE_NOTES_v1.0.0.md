@@ -20,6 +20,6 @@
 - **Distribution-Ready Installer & Packaging**:
   - Unified `sudo ./install.sh` automatically installs required system and Python prerequisites across Debian, Ubuntu, Arch/CachyOS/Manjaro/EndeavourOS, Fedora, openSUSE, and Gentoo, registers DKMS, configures the system daemon, and installs desktop integration (`--host-only`, `--dry-run`, `--check`, `--skip-deps` supported).
   - Includes packaging definitions for Arch (`PKGBUILD`), Debian/Ubuntu (`packaging/debian/`), Fedora & openSUSE RPM specs, Gentoo ebuild, and Flatpak (`flatpak/`).
-- **Dual-Scoped Licensing**:
-  - Userspace, daemon, CLI, hotkey launcher, packaging, and tools are licensed under **PolyForm Noncommercial License 1.0.0** (`LICENSE`).
-  - The Linux kernel WMI driver (`kernel/predator_sense.c`) is licensed under **GPL-2.0-or-later** (`kernel/LICENSE`).
+- **GPL-3.0 Compliant Licensing**:
+  - Userspace, daemon, CLI, hotkey launcher, packaging, and tools are licensed under **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`, [`LICENSE`](LICENSE)).
+  - The Linux kernel WMI driver (`kernel/predator_sense.c`) is licensed under **GPL-2.0-or-later** (`kernel/LICENSE`), compatible with GPL-3.0 and required by Linux kernel `EXPORT_SYMBOL_GPL` interfaces.

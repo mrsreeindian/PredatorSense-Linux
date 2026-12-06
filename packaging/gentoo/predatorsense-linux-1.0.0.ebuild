@@ -12,7 +12,7 @@ DESCRIPTION="Linux kernel driver, daemon, CLI, hotkey launcher, and PySide6 GUI 
 HOMEPAGE="https://github.com/predatorsense-linux/predatorsense-linux"
 SRC_URI="https://github.com/predatorsense-linux/predatorsense-linux/archive/refs/tags/v${PV}.tar.gz -> ${P}.tar.gz"
 
-LICENSE="PolyForm-Noncommercial-1.0.0 GPL-2+"
+LICENSE="GPL-3+ GPL-2+"
 SLOT="0"
 KEYWORDS="~amd64"
 

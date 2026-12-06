@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Linux kernel driver, system daemon, CLI, and PySide6 GUI for Acer Predator, Triton, and Nitro laptops"
 arch=('x86_64')
 url="https://github.com/predatorsense-linux/predatorsense-linux"
-license=('LicenseRef-PolyForm-Noncommercial-1.0.0' 'GPL-2.0-or-later')
+license=('GPL-3.0-or-later' 'GPL-2.0-or-later')
 depends=(
     'dbus'
     'dkms'
