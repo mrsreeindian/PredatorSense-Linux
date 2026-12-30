@@ -282,6 +282,159 @@ class HardwareConditionTests(unittest.TestCase):
             finally:
                 serial_file.chmod(0o644)
 
+    def test_platform_profile_prefers_predator_sense_and_source_metadata(self) -> None:
+        _create_dmi(self.sys, "Predator PHN16-71")
+        wmi = self.sys / "bus/wmi/devices" / f"{WMI_GUID}-8"
+        wmi.mkdir(parents=True)
+        (wmi / "power_mode").write_text("balanced\n")
+        (wmi / "lcd_overdrive").write_text("0\n")
+        (wmi / "win_key_lock").write_text("0\n")
+        (wmi / "kbd_timeout_30s").write_text("0\n")
+        (wmi / "usb_charging").write_text("0\n")
+        (wmi / "boot_sound_logo").write_text("0\n")
+
+        pp0 = self.sys / "class/platform-profile/platform-profile-0"
+        pp1 = self.sys / "class/platform-profile/platform-profile-1"
+        pp0.mkdir(parents=True)
+        pp1.mkdir(parents=True)
+        (pp0 / "name").write_text("acer-wmi\n")
+        (pp0 / "profile").write_text("balanced\n")
+        (pp1 / "name").write_text("predator_sense\n")
+        (pp1 / "profile").write_text("balanced\n")
+
+        be = PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev))
+        self.assertEqual(be.find_platform_profile_dir(), pp1)
+
+        rep = be.analyze_hardware()
+        utils = rep["utilities"]
+        self.assertEqual(utils["lcd_overdrive"]["source"], "apge_action")
+        self.assertEqual(utils["win_key_lock"]["source"], "apge_action")
+        self.assertEqual(utils["kbd_timeout_30s"]["source"], "apge_action")
+        self.assertEqual(utils["usb_charging"]["source"], "wmi")
+        self.assertEqual(utils["boot_sound_logo"]["source"], "wmi")
+
+    def test_settings_normalization_validation_and_cli(self) -> None:
+        _create_dmi(self.sys, "Predator PHN16-71")
+        wmi = self.sys / "bus/wmi/devices" / f"{WMI_GUID}-8"
+        wmi.mkdir(parents=True)
+        (wmi / "power_mode").write_text("balanced\n")
+        (wmi / "wmi_capabilities").write_text("dgpu_mode_cap=0x5\n")
+        (wmi / "battery_charge_limit").write_text("100\n")
+        (wmi / "gpu_mode").write_text("0\n")
+        (wmi / "usb_charging").write_text("0\n")
+        (wmi / "lcd_overdrive").write_text("0\n")
+        (wmi / "turbo_led").write_text("0\n")
+
+        be = PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev))
+
+        # battery_charge_limit: int 0 -> 100, 1 -> 80, str off/on
+        be.set_setting("battery_charge_limit", 1)
+        self.assertEqual((wmi / "battery_charge_limit").read_text().strip(), "80")
+        be.set_setting("battery_charge_limit", 0)
+        self.assertEqual((wmi / "battery_charge_limit").read_text().strip(), "100")
+        be.set_setting("battery_charge_limit", "on")
+        self.assertEqual((wmi / "battery_charge_limit").read_text().strip(), "80")
+        be.set_setting("battery_charge_limit", "off")
+        self.assertEqual((wmi / "battery_charge_limit").read_text().strip(), "100")
+
+        # gpu_mode: aliases, range 0..2, dgpu_mode_cap bitmask (0x5 allows 0 and 2, rejects 1)
+        be.set_setting("gpu_mode", "discrete")
+        self.assertEqual((wmi / "gpu_mode").read_text().strip(), "2")
+        be.set_setting("gpu_mode", "optimus")
+        self.assertEqual((wmi / "gpu_mode").read_text().strip(), "0")
+        for bad_gpu in (1, "mshybrid", "auto", 3, -1, True):
+            with self.assertRaises(ValueError):
+                be.set_setting("gpu_mode", bad_gpu)
+
+        # strict bool parsing ("0"/"false"/"off" must write "0")
+        for truthy in ("1", "true", "on", "ON", True, 1):
+            be.set_setting("lcd_overdrive", truthy)
+            self.assertEqual((wmi / "lcd_overdrive").read_text().strip(), "1")
+        for falsy in ("0", "false", "off", "OFF", False, 0):
+            be.set_setting("lcd_overdrive", falsy)
+            self.assertEqual((wmi / "lcd_overdrive").read_text().strip(), "0")
+        with self.assertRaises(ValueError):
+            be.set_setting("lcd_overdrive", "maybe")
+        be.set_setting("turbo_led", "off")
+        self.assertEqual((wmi / "turbo_led").read_text().strip(), "0")
+
+        # usb_charging format validation + CLI "1 20"
+        be.set_setting("usb_charging", "1 20")
+        self.assertEqual((wmi / "usb_charging").read_text().strip(), "1 20")
+        be.set_setting("usb_charging", "off")
+        self.assertEqual((wmi / "usb_charging").read_text().strip(), "0")
+        for bad_usb in ("2 20", "1 95", "1 abc", "1 2 3"):
+            with self.assertRaises(ValueError):
+                be.set_setting("usb_charging", bad_usb)
+
+        rc = cli_main(
+            ["--direct", "--sysfs-root", str(self.sys), "--dev-root", str(self.dev), "setting", "usb_charging", "1 20"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual((wmi / "usb_charging").read_text().strip(), "1 20")
+        rc_gpu = cli_main(
+            ["--direct", "--sysfs-root", str(self.sys), "--dev-root", str(self.dev), "setting", "gpu_mode", "dgpu"]
+        )
+        self.assertEqual(rc_gpu, 0)
+        self.assertEqual((wmi / "gpu_mode").read_text().strip(), "2")
+
+        # power_supply charge_control_end_threshold also normalizes 0->100, 1->80
+        (wmi / "battery_charge_limit").unlink()
+        bat = self.sys / "class/power_supply/BAT1"
+        bat.mkdir(parents=True)
+        (bat / "type").write_text("Battery\n")
+        (bat / "charge_control_end_threshold").write_text("100\n")
+        be.set_setting("battery_charge_limit", 1)
+        self.assertEqual((bat / "charge_control_end_threshold").read_text().strip(), "80")
+        be.set_setting("battery_charge_limit", 0)
+        self.assertEqual((bat / "charge_control_end_threshold").read_text().strip(), "100")
+
+    def test_perkey_hid_ready_checks_writable_and_clear_kwarg(self) -> None:
+        import os
+
+        _create_dmi(self.sys, "Predator PH16-72")
+        h = self.sys / "class/hidraw/hidraw0/device"
+        h.mkdir(parents=True, exist_ok=True)
+        (h / "uevent").write_text("HID_ID=0003:000005AF:0000667A\n")
+        (h / "report_descriptor").write_bytes(bytes([0x06, 0x02, 0xFF, 0x09, 0x01]))
+        dev_node = self.dev / "hidraw0"
+        dev_node.write_bytes(b"")
+        os.chmod(dev_node, 0o600)
+
+        class _FakeTransport:
+            def __init__(self) -> None:
+                self.outputs: list[bytes] = []
+
+            def set_feature(self, _path: str, report: bytes) -> int:
+                self.outputs.append(report)
+                return len(report)
+
+            def get_feature(self, _path: str, _report: bytes) -> bytes:
+                return b"\x00" * 8
+
+            def write_output(self, _path: str, report: bytes) -> int:
+                self.outputs.append(report)
+                return len(report)
+
+        tr = _FakeTransport()
+        be = PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev), hid_transport=tr)
+        rep_rw = be.analyze_hardware()
+        self.assertTrue(rep_rw["lighting"]["perkey_hid_ready"])
+        self.assertTrue(rep_rw["lighting"]["perkey_hid_writable"])
+
+        chunks = be.set_perkey_rgb(clear=True)
+        self.assertEqual(chunks, 8)
+        self.assertTrue(tr.outputs)
+
+        if os.geteuid() != 0:
+            os.chmod(dev_node, 0o444)
+            try:
+                rep_ro = be.analyze_hardware()
+                self.assertFalse(rep_ro["lighting"]["perkey_hid_ready"])
+                self.assertFalse(rep_ro["lighting"]["perkey_hid_writable"])
+            finally:
+                os.chmod(dev_node, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from . import __version__
 from .hotkey import _INPUT_EVENT_FMT, _INPUT_EVENT_SIZE, find_predator_input_devices, is_predator_key_event
-from .protocol import PredatorSenseBackend
+from .protocol import PredatorSenseBackend, normalize_power_mode
 
 DBUS_NAME = "org.predatorsense.Daemon"
 DBUS_PATH = "/org/predatorsense/Daemon"
@@ -136,7 +136,12 @@ class DaemonDispatcher:
             if not isinstance(mode, str) or not mode:
                 raise ValueError("'mode' must be a non-empty string")
             self.backend.set_power_mode(mode)
-            return {"ok": True, "power_mode": mode}
+            wmi_dir = self.backend.find_wmi_dir()
+            avail: list[str] = []
+            if wmi_dir is not None:
+                raw = self.backend._read_str(wmi_dir / "available_power_modes") or ""
+                avail = [x.lower() for x in raw.split() if x]
+            return {"ok": True, "power_mode": normalize_power_mode(mode, avail or None)}
         if method == "SetFanMode":
             mode = p.get("mode", "auto")
             if not isinstance(mode, str):
@@ -155,8 +160,6 @@ class DaemonDispatcher:
             pct = p.get("pct")
             if not isinstance(fan_name, str) or not isinstance(mode, str):
                 raise ValueError("'fan_name' and 'mode' must be strings")
-            if pct is not None and int(pct) < 0:
-                pct = None
             self.backend.set_single_fan(fan_name, mode, pct=int(pct) if pct is not None else None)
             return {"ok": True}
         if method == "SetTurboLed":
@@ -681,7 +684,7 @@ def _extract_dbus_params(method: str, params_variant: Any) -> Dict[str, Any]:
             raise ValueError("D-Bus JSON payload must decode to an object")
         return parsed
     if method == "SetSingleFan":
-        return {"fan_name": args[0], "mode": args[1], "pct": None if args[2] < 0 else args[2]}
+        return {"fan_name": args[0], "mode": args[1], "pct": None if args[2] == -1 else args[2]}
     if method == "SetTurboLed":
         return {"enabled": bool(args[0])}
     if method == "SetKbdBrightness":

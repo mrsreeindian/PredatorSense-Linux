@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
@@ -20,6 +21,7 @@ from .protocol import PredatorSenseBackend
 
 _READ_METHODS = frozenset({"Ping", "AnalyzeHardware", "GetStatus"})
 _INTERACTIVE_TIMEOUT_MS = 125000
+_DBUS_AVAIL_CACHE_TTL_S = 5.0
 
 
 class BackendClient:
@@ -31,21 +33,36 @@ class BackendClient:
         dev_root: str = "/dev",
         socket_path: str = DEFAULT_SOCKET_PATH,
         prefer_daemon: bool = True,
-        bus_type: str = "system",
+        bus_type: Optional[str] = None,
         timeout_s: float = 3.0,
     ) -> None:
         self.sysfs_root = sysfs_root
         self.dev_root = dev_root
         self.socket_path = socket_path
         self.prefer_daemon = prefer_daemon
-        self.bus_type = bus_type
+        self._explicit_bus_type = bus_type is not None
+        self.bus_type = bus_type or "system"
         self.timeout_s = timeout_s
+        self._has_custom_target = (
+            self.sysfs_root != "/sys"
+            or self.dev_root != "/dev"
+            or self.socket_path != DEFAULT_SOCKET_PATH
+        )
         self._direct = PredatorSenseBackend(sysfs_root=sysfs_root, dev_root=dev_root)
         self._req_seq = 0
+        self._dbus_avail_cache: Optional[Tuple[bool, float]] = None
 
     def _dbus_available(self) -> bool:
         if not self.prefer_daemon:
             return False
+        if self._has_custom_target and not self._explicit_bus_type:
+            return False
+        now = time.monotonic()
+        if self._dbus_avail_cache is not None:
+            cached_val, expires_at = self._dbus_avail_cache
+            if now < expires_at:
+                return cached_val
+        available = False
         try:
             from gi.repository import Gio, GLib
 
@@ -63,9 +80,11 @@ class BackendClient:
                 None,
             )
             data = json.loads(res.unpack()[0])
-            return bool(data.get("ok"))
+            available = bool(data.get("ok"))
         except Exception:
-            return False
+            available = False
+        self._dbus_avail_cache = (available, now + _DBUS_AVAIL_CACHE_TTL_S)
+        return available
 
     def _socket_available(self) -> bool:
         if not self.prefer_daemon or not self.socket_path:
@@ -120,6 +139,7 @@ class BackendClient:
                 raise ValueError(msg) from exc
             if "NotSupported" in msg:
                 raise NotImplementedError(msg) from exc
+            self._dbus_avail_cache = None
             raise RuntimeError(msg) from exc
         return json.loads(res.unpack()[0])
 
@@ -188,9 +208,13 @@ class BackendClient:
             if self.socket_path and os.path.exists(self.socket_path) and os.access(self.socket_path, os.R_OK | os.W_OK):
                 try:
                     return self._call_socket(method, p), "socket"
-                except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
+                except (FileNotFoundError, ConnectionRefusedError):
                     # Fall back to direct if daemon socket isn't reachable
                     pass
+                except TimeoutError:
+                    # Never silently replay mutating requests directly after a socket timeout
+                    if method not in _READ_METHODS:
+                        raise
         return direct_fn(), "direct"
 
     def _invoke(self, method: str, params: Optional[Dict[str, Any]], direct_fn: Any) -> Any:

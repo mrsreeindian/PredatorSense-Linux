@@ -2,6 +2,26 @@
 
 All notable changes to `predatorsense-linux` are documented in this file.
 
+## [1.1.0] - 2026-12-31
+
+### Added
+- **Redesigned Matte Ice GUI (`predatorsense/gui.py`)**:
+  - Matte dark charcoal (`#1A1D1D` / `#2B2E2E`) aesthetic with rounded cards, `#D7FEFA` ice-mint accent, crisp `#FFFFFF` readouts, Poppins font stack, slim left icon rail with gliding active indicator, and full-height borderless pages (removed redundant topbar).
+  - Full-size interactive Predator PHN16-71 keyboard preview (`830×250`, locked `3.32:1` aspect ratio) with half-height F-row, `⏻` power key, dedicated `PS` key, highlighted `WASD`/arrow rims, 2-row tall `+` and `ENT` numpad keys, live 60 FPS animated effects, RGB crossfades, and click-to-select `Whole Keyboard` / `By Zone` controls.
+  - Guided 3-step Lighting page with visual effect tiles, circular swatches, unified brightness slider, contextual speed/direction controls, Quick Looks, preset Save/Delete, optional debounced Auto-Apply, live `LightbarPreviewWidget`, mono-backlight fallback, and empty-state card.
+  - Smooth `OutCubic` animations throughout (honoring `Smooth UI Animations` toggle and pausing when hidden), dynamic WCAG luminance contrast, consistent `pt` typography for DPI/font scaling, and genuine `Comfortable`/`Compact` density scaling.
+  - Reboot-required notice for GPU MUX changes, startup error theming, and safe single-instance raise socket handling.
+
+### Fixed
+- **EC RGB Effect Payload Byte Order (`kernel/predator_sense.c`, `predatorsense/protocol.py`)**: Fixed `SetGamingKBBacklight` (Method 20) 16-byte layout so bytes `[3..7]` match `[0x08(wave)/0x00, direction, R, G, B]` (fixes Breathing, Shifting, Zoom, Meteor, and Twinkling colors and direction).
+- **Hardware Controls & Backend Safety (`client.py`, `protocol.py`, `daemon.py`, `cli.py`, `hotkey.py`, `kernel/predator_sense.c`)**:
+  - `BackendClient` no longer auto-routes custom `sysfs_root`/`dev_root`/`socket_path` calls to live system D-Bus; socket `TimeoutError` no longer falls back to duplicate writes; added 5s TTL cache on `_dbus_available()`.
+  - `battery_charge_limit` normalizes `0→100`/`1→80` on write and parses `0` as unchecked (`False`) in GUI.
+  - `gpu_mode` validates `0..2`, rejects `bool`, accepts string aliases, and enforces `dgpu_mode_cap`.
+  - Strict boolean parsing (`"0"`/`"false"`/`"off"` → `False`), `usb_charging` `"1 20"` validation/CLI support, `set_lightbar()` static/dynamic gating, `load_presets()` JSON dict guard, `set_fan_mode("auto", speeds=...)` validation, `SetSingleFan` negative `pct` parity, `set_hotkey_launch_enabled()` `OSError` rollback, `kbd_timeout_30s_show` latch fix, and `platform_profile` preference for `predator_sense`.
+- **GUI & Responsive Fixes (`predatorsense/gui.py`)**:
+  - Eliminated ghost/overlapping widgets on layout rebuilds, `PerKeyKeyboardWidget` `CAPS`/`SHFT` key overlap, `CUSTOM` fan pill writing `0%`, polling resets of unsaved `gpu_mode`/`boot_sound_logo` combos, mono backlight scaling bugs, malformed preset crashes, dynamic color edits overwriting 4-zone Static colors, and `_flash_copy_feedback` deleted-widget `RuntimeError`.
+
 ## [1.0.2] - 2026-12-06
 
 ### Fixed

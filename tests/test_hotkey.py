@@ -222,6 +222,39 @@ class HotkeyTests(unittest.TestCase):
                 self.assertTrue(launch_or_raise_gui())
                 mock_popen.assert_called_once()
 
+    def test_enable_hotkey_launch_unwritable_config_returns_false(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("chmod 0555 does not block root writes")
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_cfg = Path(tmp) / "ro_config"
+            ro_cfg.mkdir(mode=0o555)
+            try:
+                with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(ro_cfg)}), patch(
+                    "predatorsense.hotkey.shutil.which",
+                    side_effect=lambda name: None if name == "systemctl" else f"/usr/bin/{name}",
+                ):
+                    ok, msg = set_hotkey_launch_enabled(True)
+                    self.assertFalse(ok)
+                    self.assertIn("Failed to write", msg)
+            finally:
+                os.chmod(ro_cfg, 0o755)
+
+        # Partial failure: systemd service written, autostart dir unwritable -> cleans up service file
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            (cfg / "autostart").mkdir(mode=0o555)
+            try:
+                with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg)}), patch(
+                    "predatorsense.hotkey.shutil.which",
+                    side_effect=lambda name: None if name == "systemctl" else f"/usr/bin/{name}",
+                ):
+                    ok, msg = set_hotkey_launch_enabled(True)
+                    self.assertFalse(ok)
+                    self.assertIn("Failed to write", msg)
+                    self.assertFalse((cfg / "systemd/user/predatorsense-hotkey.service").exists())
+            finally:
+                os.chmod(cfg / "autostart", 0o755)
+
 
 if __name__ == "__main__":
     unittest.main()

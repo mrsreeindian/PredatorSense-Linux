@@ -903,15 +903,18 @@ static int ps_set_kbd_effect(struct ps_data *data, u8 mode, u8 speed, u8 brightn
 	if (ret)
 		return ret;
 
-	/* Exact 16-byte layout from AcerECKeyboardController.dll::SetMode */
+	/* 16-byte SetGamingKBBacklight layout (matches docs/DEVICES_AND_PROTOCOLS.md & facer_rgb):
+	 * [0]=mode, [1]=speed, [2]=brightness, [3]=0x08(wave)/0x00, [4]=direction,
+	 * [5]=R, [6]=G, [7]=B, [8]=0x03, [9]=0x01
+	 */
 	payload[0] = mode;
 	payload[1] = speed;
 	payload[2] = brightness;
-	payload[3] = direction;
-	payload[4] = r;
-	payload[5] = g;
-	payload[6] = b;
-	payload[7] = 0x00;
+	payload[3] = (mode == 3) ? 0x08 : 0x00;
+	payload[4] = direction;
+	payload[5] = r;
+	payload[6] = g;
+	payload[7] = b;
 	payload[8] = 0x03;
 	payload[9] = 0x01;
 
@@ -1802,8 +1805,7 @@ static ssize_t kbd_timeout_30s_show(struct device *dev, struct device_attribute 
 		return ret;
 	if ((out & 0xFF) != 0)
 		return -EIO;
-	if (((out >> 40) & 0xFF) != 0)
-		data->kbd_timeout_30s = true;
+	data->kbd_timeout_30s = ((out >> 40) & 0xFF) != 0;
 	return sysfs_emit(buf, "%u\n", data->kbd_timeout_30s ? 1 : 0);
 }
 
@@ -2705,4 +2707,4 @@ module_exit(ps_exit);
 MODULE_AUTHOR("PredatorSense Linux Port");
 MODULE_DESCRIPTION("Acer PredatorSense 5.x WMI Driver (Predator, Triton, Nitro)");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("1.0.2");
+MODULE_VERSION("1.1.0");

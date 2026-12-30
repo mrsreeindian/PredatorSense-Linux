@@ -176,6 +176,75 @@ class DaemonIpcAndStressTests(unittest.TestCase):
         )
         p = _extract_dbus_params("SetSingleFan", GLib.Variant("(ssi)", ("gpu2", "custom", 88)))
         self.assertEqual(p, {"fan_name": "gpu2", "mode": "custom", "pct": 88})
+        # Exact -1 sentinel maps to None; arbitrary negative ints stay intact and raise ValueError
+        self.assertEqual(
+            _extract_dbus_params("SetSingleFan", GLib.Variant("(ssi)", ("cpu", "auto", -1))),
+            {"fan_name": "cpu", "mode": "auto", "pct": None},
+        )
+        self.assertEqual(
+            _extract_dbus_params("SetSingleFan", GLib.Variant("(ssi)", ("cpu", "custom", -50))),
+            {"fan_name": "cpu", "mode": "custom", "pct": -50},
+        )
+
+        disp = DaemonDispatcher(PredatorSenseBackend(sysfs_root=str(self.sys), dev_root=str(self.dev)))
+        with self.assertRaises(ValueError):
+            disp.dispatch("SetSingleFan", {"fan_name": "cpu", "mode": "custom", "pct": -50})
+        res_pow = disp.dispatch("SetPowerMode", {"mode": "performance"})
+        self.assertEqual(res_pow, {"ok": True, "power_mode": "extreme"})
+
+    def test_client_custom_target_skips_live_dbus_and_timeout_safety(self) -> None:
+        from unittest.mock import patch
+        from gi.repository import Gio, GLib
+
+        # Custom sysfs_root / dev_root / socket_path without explicit bus_type must NOT probe live D-Bus
+        with patch.object(Gio, "bus_get_sync", side_effect=AssertionError("Must not hit live D-Bus")):
+            c_custom = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), socket_path=self.sock_path)
+            self.assertFalse(c_custom._dbus_available())
+            self.assertEqual(c_custom.transport, "socket")
+            c_only_sock = BackendClient(socket_path=self.sock_path)
+            self.assertFalse(c_only_sock._dbus_available())
+
+        # Positive _dbus_available() result is cached to avoid redundant Ping round-trips
+        calls = 0
+
+        class _PingBus:
+            def call_sync(self, _bus, _path, _iface, method, _variant, _rtype, _flags, _timeout, _cancellable):
+                nonlocal calls
+                calls += 1
+                if method == "SetPowerMode":
+                    raise GLib.Error("GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: gone")
+                return GLib.Variant("(s)", (json.dumps({"ok": True}),))
+
+        c_explicit = BackendClient(
+            sysfs_root=str(self.sys), dev_root=str(self.dev), socket_path=self.sock_path, bus_type="session"
+        )
+        with patch.object(Gio, "bus_get_sync", return_value=_PingBus()):
+            self.assertTrue(c_explicit._dbus_available())
+            self.assertTrue(c_explicit._dbus_available())
+            self.assertEqual(calls, 1)
+            with self.assertRaises(RuntimeError):
+                c_explicit._call_dbus("SetPowerMode", {"mode": "turbo"})
+            # Cache invalidated on connection error
+            self.assertIsNone(c_explicit._dbus_avail_cache)
+
+        # TimeoutError on mutating socket call must NOT silently fall back to duplicate direct write
+        c_sock = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), socket_path=self.sock_path)
+        direct_called = False
+
+        def _direct_mut() -> dict:
+            nonlocal direct_called
+            direct_called = True
+            return {"ok": True}
+
+        with patch.object(c_sock, "_call_socket", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(TimeoutError):
+                c_sock._invoke_with_transport("SetPowerMode", {"mode": "turbo"}, _direct_mut)
+            self.assertFalse(direct_called)
+            # Read methods may still fall back to direct on TimeoutError
+            res, transport = c_sock._invoke_with_transport("GetStatus", {}, _direct_mut)
+            self.assertEqual(res, {"ok": True})
+            self.assertEqual(transport, "direct")
+            self.assertTrue(direct_called)
 
     def test_polkit_variant_signature_reply_and_async(self) -> None:
         from gi.repository import GLib

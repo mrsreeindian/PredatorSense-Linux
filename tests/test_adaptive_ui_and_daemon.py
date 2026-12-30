@@ -261,6 +261,10 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
         (w2 / "kbd_rgb_effect").write_text("0 5 100 1 0 200 255\n")
         (w2 / "kbd_rgb_zones").write_text("100 0 200 255 0 200 255 0 200 255 0 200 255\n")
         (w2 / "lightbar_effect").write_text("0 5 100 1 0 200 255\n")
+        led2 = s2 / "class/leds/predator::kbd_backlight"
+        led2.mkdir(parents=True)
+        (led2 / "brightness").write_text("100\n")
+        (led2 / "max_brightness").write_text("100\n")
 
         c2 = BackendClient(sysfs_root=str(s2), dev_root=str(d2), prefer_daemon=False)
         win2 = PredatorSenseWindow(backend=c2, sysfs_root=str(s2), auto_start=False)
@@ -268,7 +272,14 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
         lt2 = win2.lighting_page.lighting_tabs
         self.assertFalse(lt2.isTabVisible(win2.lighting_page._perkey_tab_idx))
         self.assertFalse(lt2.isTabVisible(win2.lighting_page._lightbar_tab_idx))
+        self.assertFalse(win2.lighting_page.preview_card.isHidden())
+        self.assertFalse(win2.lighting_page.zone_mode_bar.isHidden())
+        self.assertTrue(win2.lighting_page.kbd_led_card.isHidden())
+        # All 4 zones start identical -> clean Whole Keyboard mode; switching to By Zone shows zone pills
+        self.assertTrue(win2.lighting_page.zones_widget.isHidden())
+        win2.lighting_page.btn_mode_byzone.click()
         self.assertFalse(win2.lighting_page.zones_widget.isHidden())
+        self.assertEqual(win2.lighting_page.zone_colors[0], (0, 200, 255))
         win2.close()
 
         # 3. Nitro ANV15-51 mono backlight without Turbo or WMI RGB
@@ -433,6 +444,224 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
             win.settings_page.chk_login_autostart.setChecked(False)
             self.assertIn("Hidden=true", desktop_path.read_text(encoding="utf-8"))
             self.assertFalse(is_login_autostart_enabled())
+
+            win._force_quit = True
+            win.close()
+
+    def test_gui_bugfixes_and_clean_theme_regressions(self) -> None:
+        from PySide6.QtCore import QPropertyAnimation
+        from predatorsense import gui as gui_mod
+        from predatorsense.gui import (
+            AnimatedTelemetryBar,
+            AnimatedToggle,
+            FanSnapshot,
+            GuiSnapshot,
+            PerKeyKeyboardWidget,
+            PredatorSenseWindow,
+            _parse_charge_limit_state,
+            build_stylesheet,
+        )
+
+        # 1. Charge limit parsing: 0 and 100 -> False; 1 and 80 -> True
+        self.assertIs(_parse_charge_limit_state(0), False)
+        self.assertIs(_parse_charge_limit_state(100), False)
+        self.assertIs(_parse_charge_limit_state(1), True)
+        self.assertIs(_parse_charge_limit_state(80), True)
+        self.assertIs(_parse_charge_limit_state(60), True)
+
+        # 2. Zero banned neon hex colors in generated stylesheets across all series/surfaces
+        banned = ("#00C8EC", "#81ECFF", "#003E46", "#004450", "#0A0A0D", "#071924", "#050507", "#FF3399", "#00B4FF")
+        for ser in ("predator", "nitro", "triton"):
+            for surf in ("true_black", "obsidian", "gunmetal"):
+                qss = build_stylesheet(ser, surface_style=surf).upper()
+                for hx in banned:
+                    self.assertNotIn(hx, qss, f"Found banned neon color {hx} in {ser}/{surf}")
+
+        # 3. PerKeyKeyboardWidget has zero overlapping key geometries (CAPS/A, SHFT/Z fixed)
+        pk = PerKeyKeyboardWidget()
+        pk.resize(820, 260)
+        pk.show()
+        self._app.processEvents()
+        geoms = [(btn.text(), btn.geometry()) for btn in pk._key_buttons.values()]
+        for i in range(len(geoms)):
+            for j in range(i + 1, len(geoms)):
+                self.assertFalse(
+                    geoms[i][1].intersects(geoms[j][1]),
+                    f"Per-key overlap between {geoms[i][0]} and {geoms[j][0]}",
+                )
+        pk.close()
+
+        # 4. Animations disabled flag honored by AnimatedToggle and AnimatedTelemetryBar
+        prev_anim = gui_mod._ANIMATIONS_ENABLED
+        try:
+            gui_mod._ANIMATIONS_ENABLED = False
+            tog = AnimatedToggle()
+            tog.setChecked(True)
+            self.assertNotEqual(tog._anim.state(), QPropertyAnimation.Running)
+            self.assertEqual(tog._thumb_pos, 1.0)
+            bar = AnimatedTelemetryBar()
+            bar.set_value(0.85)
+            self.assertNotEqual(bar._anim.state(), QPropertyAnimation.Running)
+            self.assertAlmostEqual(bar._progress, 0.85, places=2)
+        finally:
+            gui_mod._ANIMATIONS_ENABLED = prev_anim
+
+        # 5. Full window regression checks with recording mock backend
+        class _MockRec:
+            def __init__(self) -> None:
+                self.fan_calls: List[Tuple[str, object]] = []
+                self.led_calls: List[int] = []
+                self.raise_on_snap = False
+                self.presets: dict = {
+                    "bad_zone": {"mode": "static", "zones": [[255, 0], [0, 255, 0], [0, 0, 255], [1, 2, 3]], "brightness": "oops", "speed": "bad"}
+                }
+
+            def get_full_status(self) -> dict:
+                if self.raise_on_snap:
+                    raise RuntimeError("D-Bus vanished")
+                return {
+                    "model": {"sys_vendor": "Acer", "product_name": "Predator PHN16-71", "series": "predator"},
+                    "driver_loaded": True,
+                    "daemon_connected": True,
+                    "writable": True,
+                    "capabilities": {
+                        "fans": {"cpu": True, "gpu1": True},
+                        "thermal": {"profiles": ["balanced", "turbo"]},
+                        "lighting": {"devices": [{"role": "keyboard", "transport": "ec_wmi", "label": "4-Zone", "zones": 4}]},
+                        "misc": {"gpu_mode": True, "boot_sound_logo": True},
+                    },
+                    "telemetry": {"cpu_temp_c": 60, "fan_rpms": {"cpu": 2500, "gpu1": 2600}},
+                    "state": {
+                        "power_mode": "balanced",
+                        "fans": {"cpu": {"mode": "auto", "pct": 0}, "gpu1": {"mode": "auto", "pct": 0}},
+                        "gpu_mode": 0,
+                        "misc": {"boot_sound_logo": False},
+                    },
+                }
+
+            def set_fan_mode(self, mode: str, speeds=None) -> None:
+                self.fan_calls.append((mode, speeds))
+
+            def set_rgb_zones(self, zones, brightness: int = 100) -> None:
+                pass
+
+            def set_rgb_effect(self, *args, **kwargs) -> None:
+                pass
+
+            def set_power_mode(self, mode: str) -> None:
+                pass
+
+            def set_setting(self, key: str, value) -> None:
+                pass
+
+            def set_lightbar(self, *args, **kwargs) -> None:
+                pass
+
+            def set_kbd_brightness(self, pct: int) -> None:
+                self.led_calls.append(pct)
+
+            def load_presets(self) -> dict:
+                return self.presets
+
+        prefs_file = self.root / "ui_prefs_fix.json"
+        with patch.dict(os.environ, {"PREDATORSENSE_UI_PREFS": str(prefs_file)}):
+            rec = _MockRec()
+            win = PredatorSenseWindow(backend=rec, sysfs_root=str(self.root), auto_start=False)
+            win.resize(980, 640)
+            win.show()
+            self._app.processEvents()
+
+            # 5a. Topbar fits at 980x640 with zero nav clipping
+            self.assertLessEqual(win.topbar.sizeHint().width(), win.topbar.width())
+            for btn, _ in win.nav_buttons:
+                self.assertGreaterEqual(btn.width(), btn.sizeHint().width())
+
+            # 5b. Clicking CUSTOM fan mode in Auto does NOT send 0% speeds
+            win.perf_page.fan_buttons["custom"].click()
+            self.assertEqual(rec.fan_calls[-1], ("custom", None))
+
+            # 5c. External custom fan.pct updates slider; mixed modes clear pill exclusivity
+            ext_snap = GuiSnapshot(
+                driver_loaded=True,
+                writable=True,
+                fans=[
+                    FanSnapshot("cpu", "CPU Fan", 3500, "custom", 77),
+                    FanSnapshot("gpu1", "GPU1 Fan", 2200, "auto", 0),
+                ],
+            )
+            win.perf_page.update_state(ext_snap, "#3B82F6")
+            self.assertEqual(win.perf_page._fan_sliders["cpu"][0].value(), 77)
+            self.assertFalse(win.perf_page.fan_buttons["custom"].isChecked())
+            self.assertFalse(win.perf_page.fan_buttons["auto"].isChecked())
+            self.assertTrue(win.perf_page._fan_sliders["cpu"][0].isEnabled())
+            self.assertFalse(win.perf_page._fan_sliders["gpu1"][0].isEnabled())
+
+            # 5d. Combo dirty state preserved across polling refresh
+            win.settings_page.cmb_gpu_mode.setCurrentIndex(2)
+            win.settings_page._gpu_mode_dirty = True
+            win.refresh_status()
+            self.assertEqual(win.settings_page.cmb_gpu_mode.currentIndex(), 2)
+
+            # 5e. Dynamic effect color edit does NOT wipe 4-zone Static colors
+            lp = win.lighting_page
+            custom_zones = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
+            lp.zone_colors = list(custom_zones)
+            lp._select_effect("breathing")
+            lp._set_active_target_color((128, 0, 128))
+            self.assertEqual(lp._effect_color, (128, 0, 128))
+            self.assertEqual(lp.zone_colors, custom_zones)
+
+            # 5f. _sync_from_live_hw does not overwrite _effect_color with (0,0,0) from off/wave
+            lp._hw_synced = False
+            lp._user_dirty = False
+            lp._effect_color = (10, 200, 150)
+            lp._sync_from_live_hw(GuiSnapshot(current_rgb_mode="wave", current_rgb_color=(0, 0, 0)))
+            self.assertEqual(lp._effect_color, (10, 200, 150))
+
+            # 5g. Mono backlight scaling converts 0..max_brightness -> 0..100%
+            lp.sld_led_bright.setRange(0, 3)
+            lp.sld_led_bright.setValue(3)
+            lp._apply_kbd_led()
+            self.assertEqual(rec.led_calls[-1], 100)
+            lp.sld_led_bright.setRange(0, 255)
+            lp.sld_led_bright.setValue(255)
+            lp._apply_kbd_led()
+            self.assertEqual(rec.led_calls[-1], 100)
+
+            # 5h. Malformed preset loads safely without crashing
+            lp._reload_presets()
+            idx_bad = lp.cmb_presets.findData("bad_zone")
+            if idx_bad >= 0:
+                lp.cmb_presets.setCurrentIndex(idx_bad)
+                lp._load_preset()
+
+            # 5i. Direction "none" unchecks both RTL and LTR buttons
+            idx_none = lp.cmb_dir.findData("none")
+            lp.cmb_dir.setCurrentIndex(idx_none)
+            lp._sync_rgb_ui_state()
+            self.assertFalse(lp.btn_dir_rtl.isChecked())
+            self.assertFalse(lp.btn_dir_ltr.isChecked())
+
+            # 5j. Theme accent propagates to PerformanceFansPage cards/buttons & DiagnosticsPage
+            win.settings_page._set_accent_pref("#E5484D")
+            self.assertEqual(win.perf_page.power_card._accent.name().upper(), "#E5484D")
+            self.assertEqual(win.perf_page.fan_buttons["auto"]._accent.name().upper(), "#E5484D")
+            self.assertEqual(win.diag_page.identity_card._accent.name().upper(), "#E5484D")
+            self.assertFalse(win.settings_page.btn_custom_accent.isChecked())
+            win.settings_page._set_accent_pref("#12AB90")
+            self.assertTrue(win.settings_page.btn_custom_accent.isChecked())
+
+            # 5k. refresh_status catches backend errors instead of crashing timer slot
+            rec.raise_on_snap = True
+            win.refresh_status()
+            self.assertFalse(win.overview_page.status_banner.isHidden())
+            self.assertEqual(win._raw_transport_text, "Connection Error")
+
+            # 5l. Hide Customize Layout when switching to non-reorderable tab
+            win.perf_page.perf_tabs.setCurrentIndex(1)
+            self.assertTrue(win.perf_page.btn_customize_layout.isHidden())
+            win.settings_page.settings_tabs.setCurrentIndex(2)
+            self.assertTrue(win.settings_page.btn_customize_layout.isHidden())
 
             win._force_quit = True
             win.close()

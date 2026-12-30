@@ -229,7 +229,11 @@ def build_parser() -> argparse.ArgumentParser:
             "battery_health_limit",
         ),
     )
-    p_set.add_argument("value", nargs="?", help="on/off or numeric value (e.g. 80/100 for battery_charge_limit, 0..3 for gpu_mode)")
+    p_set.add_argument(
+        "value",
+        nargs="?",
+        help="on/off or numeric value (e.g. 80/100 for battery_charge_limit, 0..2 or optimus/mshybrid/auto/discrete/dgpu for gpu_mode, '1 20' for usb_charging)",
+    )
 
     return p
 
@@ -358,7 +362,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 0
             if args.value is None:
                 parser.error("setting requires both <name> and <value> (or pass --list)")
-            val = int(args.value) if args.name in ("gpu_mode", "battery_charge_limit", "boot_sound_logo", "boot_sound", "battery_health_limit") and args.value.isdigit() else _parse_bool_or_int(args.value)
+            raw_val = args.value.strip()
+            if args.name in ("usb_charging", "usb_off_charging") and len(raw_val.split()) == 2:
+                val: Any = raw_val
+            elif args.name == "gpu_mode":
+                val = int(raw_val) if raw_val.lstrip("-").isdigit() else raw_val
+            elif args.name in ("battery_charge_limit", "battery_health_limit", "boot_sound_logo", "boot_sound"):
+                val = int(raw_val) if raw_val.lstrip("-").isdigit() else _parse_bool_or_int(raw_val)
+            else:
+                val = _parse_bool_or_int(raw_val)
             res = client.set_setting(args.name, val)
             if args.json:
                 _print_json(res)

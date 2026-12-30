@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QByteArray,
     QEasingCurve,
     QEvent,
+    QPointF,
     QPropertyAnimation,
     QRectF,
     QSize,
@@ -32,6 +33,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetrics,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -39,6 +41,7 @@ from PySide6.QtGui import (
     QPalette,
     QPen,
     QPixmap,
+    QRadialGradient,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -77,28 +80,214 @@ from .usb_hid import USB_RGB_EFFECTS, map_4zone_to_grid
 POLL_INTERVAL_MS = 2000
 
 SERIES_ACCENTS: Dict[str, Dict[str, str]] = {
-    "predator": {"accent": "#00C8EC", "tint": "#004450", "highlight": "#81ECFF", "label": "PREDATOR"},
-    "nitro": {"accent": "#E11D48", "tint": "#2A0912", "highlight": "#FF3399", "label": "NITRO"},
-    "triton": {"accent": "#0ED8CC", "tint": "#003E46", "highlight": "#78EAFF", "label": "TRITON"},
+    "predator": {"accent": "#D7FEFA", "tint": "#213231", "highlight": "#ECFFFD", "label": "PREDATOR"},
+    "nitro": {"accent": "#E5484D", "tint": "#3A1C1D", "highlight": "#FCA5A5", "label": "NITRO"},
+    "triton": {"accent": "#99F6E4", "tint": "#1D322F", "highlight": "#CCFBF1", "label": "TRITON"},
 }
 
 SURFACE_STYLES: Dict[str, Dict[str, str]] = {
-    "true_black": {"label": "True Black (#000000)", "canvas": "#000000", "card": "#04080C", "tile": "#0A1016", "topbar": "#030508"},
-    "obsidian": {"label": "Predator Obsidian (#071924)", "canvas": "#040B11", "card": "#071924", "tile": "#0B2230", "topbar": "#05121B"},
-    "gunmetal": {"label": "Gunmetal (#0C1017)", "canvas": "#090C11", "card": "#0E131B", "tile": "#141B26", "topbar": "#0B0F15"},
+    "true_black": {
+        "label": "Matte Ice",
+        "canvas": "#121414",
+        "rail": "#141616",
+        "card": "#1A1D1D",
+        "tile": "#2B2E2E",
+        "tile_hover": "#343838",
+        "topbar": "#141616",
+        "topbar_border": "#232727",
+        "border": "#2A2E2E",
+        "border_strong": "#3E4343",
+        "input_bg": "#232626",
+        "track": "#2B2E2E",
+    },
+    "obsidian": {
+        "label": "Deep Slate",
+        "canvas": "#101316",
+        "rail": "#12161A",
+        "card": "#181C21",
+        "tile": "#252B33",
+        "tile_hover": "#2E353F",
+        "topbar": "#12161A",
+        "topbar_border": "#22272E",
+        "border": "#272E37",
+        "border_strong": "#3A434F",
+        "input_bg": "#1F242B",
+        "track": "#252B33",
+    },
+    "gunmetal": {
+        "label": "Warm Matte",
+        "canvas": "#141413",
+        "rail": "#161615",
+        "card": "#1D1D1C",
+        "tile": "#2C2C2A",
+        "tile_hover": "#363633",
+        "topbar": "#161615",
+        "topbar_border": "#262624",
+        "border": "#2D2D2B",
+        "border_strong": "#42423E",
+        "input_bg": "#242422",
+        "track": "#2C2C2A",
+    },
 }
 
 ACCENT_PRESETS: List[Tuple[str, Optional[str]]] = [
     ("Series Default", None),
-    ("Predator Cyan", "#00C8EC"),
-    ("Nitro Crimson", "#E11D48"),
-    ("Triton Teal", "#0ED8CC"),
-    ("Mint Green", "#1EFF96"),
-    ("Cyber Violet", "#A855F7"),
-    ("Amber", "#F59E0B"),
+    ("Ice Mint", "#D7FEFA"),
+    ("Crimson", "#E5484D"),
+    ("Soft Teal", "#99F6E4"),
+    ("Slate Blue", "#60A5FA"),
+    ("Violet", "#A78BFA"),
+    ("Amber", "#F5C46B"),
 ]
 
+_TURBO_ACCENT = "#EF6B6B"
+_TURBO_DARK = "#DC2626"
+_TURBO_TINT = "#3A1C1D"
+_COLOR_GREEN = "#8CE99A"
+_COLOR_AMBER = "#F5C46B"
+_COLOR_RED = "#EF6B6B"
+_TEXT_PRIMARY = "#FFFFFF"
+_TEXT_SECONDARY = "#D0D6D6"
+_TEXT_MUTED = "#9FA7A7"
+_TEXT_DISABLED = "#7E8686"
+
+_FONT_UI_FAMILY = '"Poppins", "Inter", "Noto Sans", "Liberation Sans", "Segoe UI", sans-serif'
+_FONT_MONO_FAMILY = '"JetBrainsMono NF", "JetBrains Mono", "Fira Code", "Liberation Mono", monospace'
+
 _ANIMATIONS_ENABLED: bool = True
+_CURRENT_SURFACE: Dict[str, str] = dict(SURFACE_STYLES["true_black"])
+
+
+def _lerp_color(c1: QColor, c2: QColor, t: float) -> QColor:
+    tt = max(0.0, min(1.0, t))
+    return QColor(
+        round(c1.red() + (c2.red() - c1.red()) * tt),
+        round(c1.green() + (c2.green() - c1.green()) * tt),
+        round(c1.blue() + (c2.blue() - c1.blue()) * tt),
+        round(c1.alpha() + (c2.alpha() - c1.alpha()) * tt),
+    )
+
+
+def _relative_luminance(col: QColor) -> float:
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(col.redF()) + 0.7152 * _lin(col.greenF()) + 0.0722 * _lin(col.blueF())
+
+
+def _contrast_ratio(l1: float, l2: float) -> float:
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _contrast_fg(bg: Any) -> str:
+    """Return #1A1D1D or #FFFFFF choosing whichever gives higher WCAG contrast ratio."""
+    col = bg if isinstance(bg, QColor) else QColor(bg)
+    if not col.isValid():
+        return "#FFFFFF"
+    lum = _relative_luminance(col)
+    c_dark = _contrast_ratio(lum, _relative_luminance(QColor("#1A1D1D")))
+    c_white = _contrast_ratio(lum, 1.0)
+    return "#1A1D1D" if c_dark >= c_white else "#FFFFFF"
+
+
+def _blend_hex(a: str, b: str, t: float) -> str:
+    ca, cb = QColor(a), QColor(b)
+    if not ca.isValid():
+        return b
+    if not cb.isValid():
+        return a
+    t = max(0.0, min(1.0, t))
+    r = round(ca.red() + (cb.red() - ca.red()) * t)
+    g = round(ca.green() + (cb.green() - ca.green()) * t)
+    bl = round(ca.blue() + (cb.blue() - ca.blue()) * t)
+    return f"#{r:02X}{g:02X}{bl:02X}"
+
+
+def _density_tokens(density: str) -> Dict[str, int]:
+    if density == "compact":
+        return {
+            "page_mx": 16,
+            "page_my": 12,
+            "page_gap": 10,
+            "card_mx": 12,
+            "card_my": 10,
+            "card_gap": 8,
+            "tile_mx": 10,
+            "tile_my": 7,
+            "btn_px": 10,
+            "btn_py": 4,
+            "tab_px": 12,
+            "tab_py": 6,
+            "combo_px": 8,
+            "combo_py": 4,
+            "topbar_my": 5,
+        }
+    return {
+        "page_mx": 22,
+        "page_my": 18,
+        "page_gap": 14,
+        "card_mx": 16,
+        "card_my": 13,
+        "card_gap": 11,
+        "tile_mx": 12,
+        "tile_my": 9,
+        "btn_px": 13,
+        "btn_py": 6,
+        "tab_px": 14,
+        "tab_py": 7,
+        "combo_px": 10,
+        "combo_py": 6,
+        "topbar_my": 7,
+    }
+
+
+def _clear_layout_widgets(layout: Any) -> None:
+    """Safely hide, detach, and schedule deletion of all widgets in a QLayout to prevent ghosts."""
+    while layout.count():
+        item = layout.takeAt(0)
+        w = item.widget()
+        if w is not None:
+            w.hide()
+            w.setParent(None)
+            w.deleteLater()
+        sub = item.layout()
+        if sub is not None:
+            _clear_layout_widgets(sub)
+
+
+def _surface_dict(surface_style: str = "true_black") -> Dict[str, str]:
+    return SURFACE_STYLES.get(surface_style, SURFACE_STYLES["true_black"])
+
+
+def _get_surface() -> Dict[str, str]:
+    return _CURRENT_SURFACE
+
+
+def _parse_charge_limit_state(val: Any) -> Optional[bool]:
+    """Parse battery_charge_limit values accurately: 80|1 -> True, 100|0 -> False, else <= 85."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int):
+        if val in (1, 80):
+            return True
+        if val in (0, 100):
+            return False
+        return val <= 85
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("80", "1", "true", "on", "yes"):
+            return True
+        if s in ("100", "0", "false", "off", "no"):
+            return False
+        try:
+            iv = int(s)
+            return iv <= 85 if iv not in (0, 1) else bool(iv)
+        except ValueError:
+            return None
+    return None
 
 
 def _ui_prefs_path() -> Path:
@@ -261,6 +450,220 @@ PREDATOR_COLOR_SWATCHES: List[Tuple[str, RGBTuple]] = [
     ("Pure White", (244, 244, 245)),
 ]
 
+# Extended visual swatch row for the redesigned Lighting Studio
+RGB_QUICK_SWATCHES: List[Tuple[str, RGBTuple]] = [
+    ("Predator Cyan", (0, 200, 255)),
+    ("Ice Blue", (56, 189, 248)),
+    ("Deep Blue", (37, 99, 235)),
+    ("Cyber Violet", (168, 85, 247)),
+    ("Hot Pink", (236, 72, 153)),
+    ("Crimson Red", (225, 29, 72)),
+    ("Lava Orange", (249, 115, 22)),
+    ("Amber Gold", (245, 158, 11)),
+    ("Toxic Green", (16, 185, 129)),
+    ("Neon Mint", (30, 255, 150)),
+    ("Pure White", (244, 244, 245)),
+]
+
+# Human-friendly metadata for each keyboard RGB effect:
+#   title, subtitle, uses_color, uses_zones, uses_speed, uses_direction
+EFFECT_METADATA: Dict[str, Dict[str, Any]] = {
+    "static": {
+        "title": "Static",
+        "subtitle": "Solid color",
+        "uses_color": True,
+        "uses_zones": True,
+        "uses_speed": False,
+        "uses_direction": False,
+    },
+    "breathing": {
+        "title": "Breathing",
+        "subtitle": "Gentle pulse",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "neon": {
+        "title": "Neon",
+        "subtitle": "Color cycle",
+        "uses_color": False,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "wave": {
+        "title": "Wave",
+        "subtitle": "Rainbow sweep",
+        "uses_color": False,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": True,
+    },
+    "shifting": {
+        "title": "Shifting",
+        "subtitle": "Sliding bar",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": True,
+    },
+    "zoom": {
+        "title": "Zoom",
+        "subtitle": "Center ripple",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "meteor": {
+        "title": "Meteor",
+        "subtitle": "Light trail",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": True,
+    },
+    "twinkling": {
+        "title": "Twinkling",
+        "subtitle": "Soft sparkle",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "snake": {
+        "title": "Snake",
+        "subtitle": "Chasing ribbon",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": True,
+    },
+    "ripple": {
+        "title": "Ripple",
+        "subtitle": "Keypress wave",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "rain_drop": {
+        "title": "Rain Drop",
+        "subtitle": "Falling drops",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "lightning": {
+        "title": "Lightning",
+        "subtitle": "Flash pulse",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "spot": {
+        "title": "Spot",
+        "subtitle": "Key spotlight",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "star": {
+        "title": "Star",
+        "subtitle": "Starfield glow",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "fireball": {
+        "title": "Fireball",
+        "subtitle": "Radiant burst",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "snow": {
+        "title": "Snow",
+        "subtitle": "Drifting flakes",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "heartbeat": {
+        "title": "Heartbeat",
+        "subtitle": "Double pulse",
+        "uses_color": True,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": False,
+    },
+    "rainbow": {
+        "title": "Rainbow",
+        "subtitle": "Full spectrum",
+        "uses_color": False,
+        "uses_zones": False,
+        "uses_speed": True,
+        "uses_direction": True,
+    },
+    "dynamic_lighting": {
+        "title": "Dynamic",
+        "subtitle": "System lighting",
+        "uses_color": False,
+        "uses_zones": False,
+        "uses_speed": False,
+        "uses_direction": False,
+    },
+    "off": {
+        "title": "Off",
+        "subtitle": "Lights out",
+        "uses_color": False,
+        "uses_zones": False,
+        "uses_speed": False,
+        "uses_direction": False,
+    },
+}
+
+# Built-in one-click color looks for zoned/static keyboards
+BUILTIN_LIGHTING_PRESETS: List[Dict[str, Any]] = [
+    {
+        "name": "Cyber",
+        "mode": "static",
+        "zones": [(0, 200, 255), (56, 120, 255), (168, 85, 247), (236, 72, 153)],
+        "brightness": 100,
+    },
+    {
+        "name": "Ice",
+        "mode": "static",
+        "zones": [(224, 247, 255), (125, 211, 252), (56, 189, 248), (0, 150, 220)],
+        "brightness": 100,
+    },
+    {
+        "name": "Lava",
+        "mode": "static",
+        "zones": [(225, 29, 72), (249, 115, 22), (245, 158, 11), (225, 29, 72)],
+        "brightness": 100,
+    },
+    {
+        "name": "Emerald",
+        "mode": "static",
+        "zones": [(16, 185, 129), (30, 255, 150), (0, 200, 180), (16, 185, 129)],
+        "brightness": 100,
+    },
+    {
+        "name": "White",
+        "mode": "static",
+        "zones": [(244, 244, 245), (244, 244, 245), (244, 244, 245), (244, 244, 245)],
+        "brightness": 100,
+    },
+]
+
 # 6-row x 21-col keyboard key labels mapped to Sunrex 512B matrix slots (row * 21 + col)
 PERKEY_KEY_ROWS: List[List[Tuple[int, str, str]]] = [
     [
@@ -340,11 +743,19 @@ def load_svg_icon(name: str, size: int = 20, color: Optional[str] = None) -> QIc
     return QIcon(pix) if not pix.isNull() else QIcon()
 
 
-def _hex_to_tint(hex_col: str) -> str:
+def _hex_to_tint(hex_col: str, card_bg: Optional[str] = None) -> str:
     c = QColor(hex_col)
     if not c.isValid():
-        return "#004450"
-    return f"#{c.red() // 4:02X}{c.green() // 4:02X}{c.blue() // 4:02X}"
+        return "#1E293B"
+    base = card_bg or _get_surface()["card"]
+    return _blend_hex(base, hex_col, 0.16)
+
+
+def _hex_to_highlight(hex_col: str) -> str:
+    c = QColor(hex_col)
+    if not c.isValid():
+        return "#93C5FD"
+    return _blend_hex(hex_col, "#FFFFFF", 0.35)
 
 
 def build_stylesheet(
@@ -353,26 +764,44 @@ def build_stylesheet(
     surface_style: str = "true_black",
     density: str = "comfortable",
 ) -> str:
-    """Return an authentic PredatorSense 5.x dark QSS stylesheet with chamfered/angular accents."""
+    """Return a clean, restrained dark hardware-utility QSS stylesheet."""
     palette = SERIES_ACCENTS.get(series, SERIES_ACCENTS["predator"])
     accent = accent_override if (accent_override and QColor(accent_override).isValid()) else palette["accent"]
-    tint = _hex_to_tint(accent) if accent_override else palette["tint"]
-    surf = SURFACE_STYLES.get(surface_style, SURFACE_STYLES["true_black"])
+    surf = _surface_dict(surface_style)
     canvas_bg = surf["canvas"]
+    rail_bg = surf.get("rail", surf["topbar"])
     card_bg = surf["card"]
     tile_bg = surf["tile"]
+    tile_hover = surf["tile_hover"]
     topbar_bg = surf["topbar"]
-    btn_pad = "5px 11px" if density == "compact" else "7px 14px"
+    topbar_border = surf["topbar_border"]
+    border = surf["border"]
+    border_strong = surf["border_strong"]
+    input_bg = surf["input_bg"]
+    track_bg = surf["track"]
+
+    tint = _hex_to_tint(accent, card_bg) if accent_override else palette["tint"]
+    highlight = _hex_to_highlight(accent) if accent_override else palette["highlight"]
+    primary_fg = _contrast_fg(accent)
+    primary_hover_fg = _contrast_fg(highlight)
+    badge_fg = highlight if _contrast_ratio(_relative_luminance(QColor(highlight)), _relative_luminance(QColor(tint))) >= 4.5 else _contrast_fg(tint)
+    pill_fg = primary_fg if _contrast_ratio(_relative_luminance(QColor(accent)), _relative_luminance(QColor(card_bg))) >= 4.5 else badge_fg
+
+    dt = _density_tokens(density)
+    btn_pad = f"{dt['btn_py']}px {dt['btn_px'] + 2}px"
+    tab_pad = f"{dt['tab_py']}px {dt['tab_px']}px"
+    combo_pad = f"{dt['combo_py']}px 28px {dt['combo_py']}px {dt['combo_px'] + 2}px"
     check_svg = (_assets_dir() / "checkbox-check.svg").as_posix()
+    chevron_svg = (_assets_dir() / "chevron-down.svg").as_posix()
     return f"""
 QMainWindow, QWidget#RootCanvas, QScrollArea, QWidget#ScrollContent {{
     background-color: {canvas_bg};
-    color: #FFFFFF;
-    font-family: "Inter", "Noto Sans", "Segoe UI", sans-serif;
-    font-size: 13px;
+    color: {_TEXT_PRIMARY};
+    font-family: {_FONT_UI_FAMILY};
+    font-size: 9.5pt;
 }}
 QWidget {{
-    color: #FFFFFF;
+    color: {_TEXT_PRIMARY};
     background-color: transparent;
 }}
 QWidget#RootCanvas, QMainWindow, QDialog {{
@@ -382,46 +811,46 @@ QAbstractScrollArea {{
     background-color: {canvas_bg};
 }}
 QDoubleSpinBox, QSpinBox {{
-    background-color: {tile_bg};
-    border: 1px solid #2C2C32;
-    border-radius: 3px;
-    padding: 4px 8px;
-    color: #FFFFFF;
+    background-color: {input_bg};
+    border: 1px solid {border};
+    border-radius: 10px;
+    padding: 4px 10px;
+    color: {_TEXT_PRIMARY};
 }}
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button,
 QSpinBox::up-button, QSpinBox::down-button {{
-    background-color: #1E1E24;
+    background-color: {tile_bg};
     border: none;
     width: 16px;
 }}
 QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover,
 QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
-    background-color: #2E2E36;
+    background-color: {tile_hover};
 }}
 QGroupBox {{
     background-color: {card_bg};
-    border: 1px solid #25252C;
-    border-radius: 3px;
+    border: 1px solid {border};
+    border-radius: 18px;
     margin-top: 8px;
     padding-top: 10px;
-    color: #C0C0C0;
-    font-weight: 700;
-    font-size: 11px;
-    letter-spacing: 1.2px;
+    color: {_TEXT_SECONDARY};
+    font-weight: 600;
+    font-size: 8.5pt;
+    letter-spacing: 0.4px;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 10px;
-    color: #C0C0C0;
+    left: 14px;
+    color: {_TEXT_SECONDARY};
 }}
 QFrame#Topbar {{
-    background-color: {topbar_bg};
-    border-bottom: 1px solid #1C2B36;
+    background-color: {canvas_bg};
+    border-bottom: 1px solid {topbar_border};
 }}
 QFrame#Sidebar {{
-    background-color: {topbar_bg};
-    border-right: 1px solid #1C2B36;
+    background-color: {rail_bg};
+    border-right: 1px solid {topbar_border};
 }}
 QFrame#Card {{
     background-color: transparent;
@@ -433,115 +862,115 @@ QFrame#HeroCard {{
 }}
 QFrame#MetricTile {{
     background-color: {tile_bg};
-    border: 1px solid #1F2A33;
-    border-radius: 3px;
+    border: 1px solid {border};
+    border-radius: 14px;
 }}
 QFrame#MetricTile:hover {{
-    border-color: {accent};
-    background-color: #101A24;
+    border-color: {border_strong};
+    background-color: {tile_hover};
 }}
 QFrame#SerialBadgeBox {{
     background-color: {tile_bg};
-    border: 1px solid #27323D;
-    border-radius: 3px;
+    border: 1px solid {border};
+    border-radius: 14px;
 }}
 QFrame#SerialBadgeBox:hover {{
-    border-color: {accent};
+    border-color: {border_strong};
 }}
 QLabel#SerialValue {{
-    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
-    font-size: 16px;
+    font-family: {_FONT_MONO_FAMILY};
+    font-size: 11.5pt;
     font-weight: 700;
-    letter-spacing: 1.2px;
-    color: #FFFFFF;
+    letter-spacing: 0.5px;
+    color: {_TEXT_PRIMARY};
 }}
 QFrame#HealthPill {{
-    background-color: {tile_bg};
-    border: 1px solid #25252C;
-    border-radius: 3px;
+    background-color: {card_bg};
+    border: 1px solid {border};
+    border-radius: 14px;
 }}
 QLabel#StatusPill {{
-    background-color: {tint};
-    color: #81ECFF;
-    border: 1px solid {accent};
-    border-radius: 3px;
-    padding: 4px 12px;
-    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
-    font-size: 11px;
+    background-color: {accent};
+    color: {pill_fg};
+    border: none;
+    border-radius: 12px;
+    padding: 5px 14px;
+    font-family: {_FONT_UI_FAMILY};
+    font-size: 8pt;
     font-weight: 700;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.4px;
 }}
 QFrame#BannerWarn {{
-    background-color: #161006;
-    border: 1px solid #854D0E;
-    border-radius: 3px;
+    background-color: #262015;
+    border: 1px solid #6E5830;
+    border-radius: 16px;
 }}
 QFrame#BannerError {{
-    background-color: #17090B;
-    border: 1px solid #991B1B;
-    border-radius: 3px;
+    background-color: #291819;
+    border: 1px solid #753437;
+    border-radius: 16px;
 }}
 QLabel#BrandTitle {{
-    font-size: 16px;
-    font-weight: 800;
-    letter-spacing: 2.2px;
-    color: #FFFFFF;
+    font-size: 11pt;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: {_TEXT_PRIMARY};
 }}
 QLabel#PageTitle {{
-    font-size: 20px;
-    font-weight: 800;
-    letter-spacing: 1.0px;
-    color: #FFFFFF;
+    font-size: 16pt;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: {_TEXT_PRIMARY};
 }}
 QLabel#SectionTitle {{
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 1.4px;
-    color: #CBD5E1;
+    font-size: 8pt;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    color: {_TEXT_MUTED};
 }}
 QLabel#MutedText {{
-    font-size: 12px;
-    color: #B0BAC5;
+    font-size: 8.75pt;
+    color: {_TEXT_MUTED};
 }}
 QLabel#MonoLabel {{
-    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
-    font-size: 13px;
-    color: #F1F5F9;
+    font-family: {_FONT_MONO_FAMILY};
+    font-size: 8.75pt;
+    color: {_TEXT_SECONDARY};
 }}
 QLabel#MetricValue {{
-    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
-    font-size: 21px;
+    font-family: {_FONT_MONO_FAMILY};
+    font-size: 15pt;
     font-weight: 700;
-    color: #FFFFFF;
+    color: {_TEXT_PRIMARY};
 }}
 QLabel#SeriesBadge {{
-    background-color: {tint};
+    background-color: {tile_bg};
     color: {accent};
-    border: 1px solid {accent};
-    border-radius: 2px;
-    padding: 2px 7px;
-    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 1.0px;
+    border: 1px solid {border_strong};
+    border-radius: 10px;
+    padding: 2px 9px;
+    font-family: {_FONT_UI_FAMILY};
+    font-size: 7pt;
+    font-weight: 700;
+    letter-spacing: 0.6px;
 }}
 QPushButton {{
     background-color: {tile_bg};
-    border: 1px solid #2C343D;
-    border-radius: 3px;
+    border: 1px solid {border_strong};
+    border-radius: 15px;
     padding: {btn_pad};
     font-weight: 600;
-    color: #E4E4E7;
+    color: {_TEXT_PRIMARY};
 }}
 QPushButton:hover {{
-    background-color: #16202A;
-    border-color: {accent};
+    background-color: {tile_hover};
+    border-color: {_TEXT_MUTED};
     color: #FFFFFF;
 }}
 QPushButton:disabled {{
-    background-color: #09090B;
-    border-color: #1C1C22;
-    color: #52525B;
+    background-color: {card_bg};
+    border-color: {border};
+    color: {_TEXT_DISABLED};
 }}
 QPushButton:checked {{
     background-color: {tint};
@@ -550,75 +979,105 @@ QPushButton:checked {{
 }}
 QPushButton#PrimaryBtn {{
     background-color: {accent};
-    border-color: {accent};
-    color: #000000;
-    font-weight: 800;
-    letter-spacing: 0.5px;
+    border: 1px solid {accent};
+    border-radius: 16px;
+    color: {primary_fg};
+    font-weight: 700;
 }}
 QPushButton#PrimaryBtn:hover {{
-    background-color: #81ECFF;
-    border-color: #81ECFF;
-    color: #000000;
+    background-color: {highlight};
+    border-color: {highlight};
+    color: {primary_hover_fg};
+}}
+QPushButton#PrimaryBtn:disabled {{
+    background-color: {tile_bg};
+    border-color: {border};
+    color: {_TEXT_DISABLED};
 }}
 QPushButton#TurboBtn:checked {{
-    background-color: #2A0912;
-    border-color: #FF3399;
+    background-color: {_TURBO_TINT};
+    border-color: {_TURBO_ACCENT};
     color: #FFFFFF;
 }}
 QPushButton#NavBtn {{
     background-color: transparent;
     border: none;
-    padding: 8px 14px;
-    font-weight: 700;
-    letter-spacing: 0.6px;
-    color: #9CA3AF;
+    padding: 0px;
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: {_TEXT_MUTED};
 }}
 QPushButton#NavBtn:hover {{
-    color: #FFFFFF;
+    color: {_TEXT_PRIMARY};
 }}
 QPushButton#NavBtn:checked {{
     color: #FFFFFF;
 }}
 QSlider::groove:horizontal {{
-    height: 4px;
-    background: #222228;
-    border-radius: 2px;
+    height: 6px;
+    background: {track_bg};
+    border-radius: 3px;
 }}
 QSlider::sub-page:horizontal {{
     background: {accent};
-    border-radius: 2px;
+    border-radius: 3px;
 }}
 QSlider::handle:horizontal {{
-    background: #FAFAFA;
+    background: #FFFFFF;
     border: 2px solid {accent};
     width: 14px;
     height: 14px;
-    margin: -6px 0;
-    border-radius: 8px;
+    margin: -5px 0;
+    border-radius: 7px;
+}}
+QSlider::groove:horizontal:disabled {{
+    background: {card_bg};
+}}
+QSlider::sub-page:horizontal:disabled {{
+    background: {border_strong};
+}}
+QSlider::handle:horizontal:disabled {{
+    background: {_TEXT_DISABLED};
+    border-color: {border_strong};
 }}
 QComboBox {{
-    background-color: #111115;
-    border: 1px solid #2E2E36;
-    border-radius: 5px;
-    padding: 6px 10px;
-    color: #F4F4F5;
+    background-color: {input_bg};
+    border: 1px solid {border_strong};
+    border-radius: 12px;
+    padding: {combo_pad};
+    color: {_TEXT_PRIMARY};
+}}
+QComboBox:hover {{
+    border-color: {_TEXT_MUTED};
+}}
+QComboBox:disabled {{
+    background-color: {card_bg};
+    color: {_TEXT_DISABLED};
 }}
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     border: none;
-    width: 24px;
+    width: 26px;
+}}
+QComboBox::down-arrow {{
+    image: url("{chevron_svg}");
+    width: 13px;
+    height: 13px;
 }}
 QComboBox QAbstractItemView {{
-    background-color: #0A0A0D;
-    color: #F4F4F5;
-    border: 1px solid #2E2E36;
+    background-color: {card_bg};
+    color: {_TEXT_PRIMARY};
+    border: 1px solid {border_strong};
+    border-radius: 10px;
     selection-background-color: {tint};
     selection-color: #FFFFFF;
     outline: none;
 }}
 QComboBox QAbstractItemView::item {{
-    background-color: #0A0A0D;
-    color: #F4F4F5;
-    padding: 5px 10px;
+    background-color: {card_bg};
+    color: {_TEXT_PRIMARY};
+    padding: 6px 12px;
 }}
 QComboBox QAbstractItemView::item:selected,
 QComboBox QAbstractItemView::item:hover {{
@@ -627,106 +1086,121 @@ QComboBox QAbstractItemView::item:hover {{
 }}
 QCheckBox {{
     spacing: 8px;
-    color: #E4E4E7;
+    color: {_TEXT_PRIMARY};
     background-color: transparent;
 }}
 QCheckBox:disabled {{
-    color: #71717A;
+    color: {_TEXT_DISABLED};
 }}
 QCheckBox::indicator {{
-    width: 18px;
-    height: 18px;
-    border: 1px solid #52525B;
-    border-radius: 4px;
-    background-color: #0A0A0D;
+    width: 17px;
+    height: 17px;
+    border: 1px solid {border_strong};
+    border-radius: 5px;
+    background-color: {input_bg};
 }}
 QCheckBox::indicator:hover {{
     border-color: {accent};
-    background-color: #141418;
+    background-color: {tile_bg};
 }}
 QCheckBox::indicator:checked {{
-    background-color: {tint};
-    border: 2px solid {accent};
+    background-color: {accent};
+    border: 1px solid {accent};
     image: url("{check_svg}");
 }}
 QCheckBox::indicator:checked:hover {{
-    background-color: {accent};
-    border-color: {accent};
+    background-color: {highlight};
+    border-color: {highlight};
     image: url("{check_svg}");
 }}
 QCheckBox::indicator:disabled {{
-    background-color: #09090B;
-    border-color: #27272A;
+    background-color: {card_bg};
+    border-color: {border};
 }}
 QCheckBox::indicator:checked:disabled {{
-    background-color: #18181E;
-    border-color: #3F3F46;
+    background-color: {border_strong};
+    border-color: {border_strong};
     image: url("{check_svg}");
 }}
 QLineEdit, QTextEdit, QPlainTextEdit {{
-    background-color: #111115;
-    border: 1px solid #2E2E36;
-    border-radius: 5px;
-    padding: 6px 8px;
-    color: #F4F4F5;
-    selection-background-color: {tint};
-    selection-color: #FFFFFF;
+    background-color: {input_bg};
+    border: 1px solid {border};
+    border-radius: 12px;
+    padding: 8px 12px;
+    color: {_TEXT_PRIMARY};
+    selection-background-color: {accent};
+    selection-color: {primary_fg};
 }}
 QMessageBox, QDialog {{
-    background-color: #0A0A0D;
-    color: #F4F4F5;
+    background-color: {card_bg};
+    color: {_TEXT_PRIMARY};
 }}
 QMessageBox QLabel, QDialog QLabel {{
-    color: #F4F4F5;
+    color: {_TEXT_PRIMARY};
     background-color: transparent;
 }}
 QToolTip {{
-    background-color: #111115;
-    color: #F4F4F5;
-    border: 1px solid #2E2E36;
-    padding: 4px 8px;
+    background-color: {tile_bg};
+    color: {_TEXT_PRIMARY};
+    border: 1px solid {border_strong};
+    border-radius: 8px;
+    padding: 5px 10px;
 }}
 QScrollBar:vertical {{
-    background: #000000;
-    width: 8px;
-    margin: 0;
+    background: transparent;
+    width: 7px;
+    margin: 4px 0;
 }}
 QScrollBar::handle:vertical {{
-    background: #27272A;
-    min-height: 28px;
-    border-radius: 4px;
+    background: {border_strong};
+    min-height: 32px;
+    border-radius: 3px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #3F3F46;
+    background: {_TEXT_MUTED};
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
 }}
+QScrollBar:horizontal {{
+    background: transparent;
+    height: 7px;
+    margin: 0 4px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {border_strong};
+    min-width: 32px;
+    border-radius: 3px;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background: {_TEXT_MUTED};
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0;
+}}
 QTabWidget::pane {{
-    border: 1px solid #222228;
-    border-radius: 6px;
-    background-color: #050507;
-    padding: 8px;
+    border: none;
+    background-color: transparent;
+    padding-top: 8px;
 }}
 QTabBar::tab {{
-    background-color: #0A0A0D;
-    border: 1px solid #222228;
-    border-bottom: none;
-    border-top-left-radius: 5px;
-    border-top-right-radius: 5px;
-    padding: 8px 16px;
-    margin-right: 4px;
-    color: #A1A1AA;
+    background-color: {card_bg};
+    border: 1px solid {border};
+    border-radius: 14px;
+    padding: {tab_pad};
+    margin-right: 6px;
+    color: {_TEXT_MUTED};
     font-weight: 600;
 }}
 QTabBar::tab:selected {{
-    background-color: {tint};
+    background-color: {accent};
     border-color: {accent};
-    color: #FFFFFF;
+    color: {primary_fg};
+    font-weight: 700;
 }}
 QTabBar::tab:hover:!selected {{
-    background-color: #141418;
-    color: #F4F4F5;
+    background-color: {tile_hover};
+    color: {_TEXT_PRIMARY};
 }}
 """
 
@@ -796,6 +1270,9 @@ class GuiSnapshot:
     zone_count: int = 4
     perkey_rgb: bool = False
     perkey_hid_ready: bool = False
+    perkey_hid_writable: bool = False
+    lightbar_writable: bool = False
+    leds_writable: bool = False
     supported_effects: List[str] = field(default_factory=list)
     has_kbd_rgb: bool = False
     has_lightbar: bool = False
@@ -803,6 +1280,12 @@ class GuiSnapshot:
     supported_lightbar_effects: List[str] = field(default_factory=list)
     kbd_backlight_brightness: Optional[int] = None
     kbd_backlight_max: int = 100
+    current_rgb_mode: Optional[str] = None
+    current_rgb_speed: Optional[int] = None
+    current_rgb_brightness: Optional[int] = None
+    current_rgb_direction: Optional[str] = None
+    current_rgb_color: Optional[RGBTuple] = None
+    current_rgb_zones: Optional[List[RGBTuple]] = None
     has_magkey: bool = False
     has_dynamic_lighting: bool = False
     # OC & GPUs
@@ -839,20 +1322,22 @@ class PerKeyKeyboardWidget(QFrame):
         super().__init__(parent)
         self.setObjectName("MetricTile")
         self._on_key_clicked = on_key_clicked
-        self.colors: List[RGBTuple] = [(14, 165, 233)] * 126
+        self.colors: List[RGBTuple] = [(215, 254, 250)] * 126
         self._key_buttons: Dict[int, QPushButton] = {}
         self._key_groups: Dict[str, List[int]] = {"fn": [], "wasd": [], "arrow": [], "num": [], "main": []}
+        self.setMaximumWidth(1060)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         grid = QGridLayout(self)
-        grid.setContentsMargins(10, 10, 10, 10)
-        grid.setSpacing(3)
+        grid.setContentsMargins(14, 14, 14, 14)
+        grid.setSpacing(4)
         for row_idx, row_keys in enumerate(PERKEY_KEY_ROWS):
             for col_idx, label, group in row_keys:
                 slot = row_idx * 21 + col_idx
                 btn = QPushButton(label)
-                btn.setMinimumHeight(28)
+                btn.setMinimumHeight(34)
                 btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-                span = 3 if label == "SPACE" else (2 if label in ("BKSP", "ENTR", "SHFT", "RSHF", "CAPS") else 1)
+                span = 3 if label == "SPACE" else (2 if label in ("BKSP", "ENTR", "RSHF") else 1)
                 btn.clicked.connect(lambda _chk=False, idx=slot: self._handle_click(idx))
                 grid.addWidget(btn, row_idx, col_idx, 1, span)
                 self._key_buttons[slot] = btn
@@ -885,13 +1370,13 @@ class PerKeyKeyboardWidget(QFrame):
         self.refresh_colors()
 
     def refresh_colors(self) -> None:
+        border_col = _get_surface()["border_strong"]
         for slot, btn in self._key_buttons.items():
             r, g, b = self.colors[slot]
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            fg = "#000000" if lum > 140 else "#F4F4F5"
+            fg = _contrast_fg(QColor(r, g, b))
             btn.setStyleSheet(
-                f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid #2E2E36; "
-                "border-radius: 3px; padding: 2px 3px; font-size: 10px; font-weight: 700;"
+                f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid {border_col}; "
+                "border-radius: 6px; padding: 2px 3px; font-size: 7.5pt; font-weight: 700;"
             )
 
 
@@ -973,6 +1458,50 @@ def _probe_leds(sysfs_root: Path) -> Tuple[Optional[str], Optional[int], int]:
             mx = _read_int(p / "max_brightness") or 100
             return str(p), cur, mx
     return None, None, 100
+
+
+_MODE_CODE_TO_NAME: Dict[int, str] = {v: k for k, v in RGB_MODES.items()}
+_DIR_CODE_TO_NAME: Dict[int, str] = {0: "none", 1: "rtl", 2: "ltr"}
+
+
+def _probe_current_rgb(wmi_path: Optional[str]) -> Dict[str, Any]:
+    """Read current EC RGB effect and 4-zone colors from sysfs so the UI starts in sync."""
+    out: Dict[str, Any] = {}
+    if not wmi_path:
+        return out
+    wdir = Path(wmi_path)
+    eff_txt = _read_text(wdir / "kbd_rgb_effect")
+    if eff_txt:
+        parts = eff_txt.split()
+        if len(parts) >= 7:
+            try:
+                m_code, speed, bright, d_code, r, g, b = (int(x) for x in parts[:7])
+                if m_code == 0 and bright == 0:
+                    out["mode"] = "off"
+                else:
+                    out["mode"] = _MODE_CODE_TO_NAME.get(m_code, "static")
+                out["speed"] = max(0, min(9, speed))
+                out["brightness"] = max(0, min(100, bright))
+                out["direction"] = _DIR_CODE_TO_NAME.get(d_code, "rtl")
+                out["color"] = _clamp_rgb((r, g, b))
+            except ValueError:
+                pass
+    z_txt = _read_text(wdir / "kbd_rgb_zones")
+    if z_txt:
+        parts = z_txt.split()
+        if len(parts) >= 13:
+            try:
+                br = int(parts[0])
+                zones = [
+                    _clamp_rgb((int(parts[1 + i * 3]), int(parts[2 + i * 3]), int(parts[3 + i * 3])))
+                    for i in range(4)
+                ]
+                out["zones"] = zones
+                if "brightness" not in out or out.get("mode") == "static":
+                    out["brightness"] = max(0, min(100, br))
+            except ValueError:
+                pass
+    return out
 
 
 class GuiBackendAdapter:
@@ -1135,7 +1664,16 @@ class GuiBackendAdapter:
             ))
 
         perkey_rgb = bool(lighting.get("perkey_rgb") or any(d.supports_per_key for d in lighting_devices))
-        perkey_hid_ready = bool(lighting.get("perkey_hid_ready") or any(d.supports_per_key for d in lighting_devices))
+        perkey_hid_raw = bool(lighting.get("perkey_hid_ready") or any(d.supports_per_key for d in lighting_devices))
+        hidraw_writable = bool(perms.get("hidraw_writable", False))
+        # Check actual usb_hid_devices writable flag if present
+        usb_devs = lighting.get("usb_hid_devices") or []
+        perkey_devs = [ud for ud in usb_devs if (str(ud.get("vid", "")).lower() == "05af") or (ud.get("vid") == 0x05AF)]
+        if perkey_devs:
+            perkey_hid_writable = daemon_conn or any(bool(ud.get("writable", hidraw_writable)) for ud in perkey_devs)
+        else:
+            perkey_hid_writable = daemon_conn or (perkey_hid_raw and hidraw_writable)
+        perkey_hid_ready = perkey_hid_raw
         keyboard_mode = str(
             lighting.get("keyboard_mode")
             or ("per_key" if perkey_rgb else ("4zone" if has_kbd_rgb else ("mono" if leds_path else "none")))
@@ -1147,6 +1685,14 @@ class GuiBackendAdapter:
         if not supported_effects and has_kbd_rgb:
             supported_effects = list(USB_RGB_EFFECTS.keys()) if perkey_rgb else ["off", *RGB_MODES.keys()]
         lightbar_transport = lighting.get("lightbar_transport") or ("ec_wmi" if lighting.get("ec_lightbar") else ("usb_hid" if has_lightbar else None))
+        lb_usb_devs = [ud for ud in usb_devs if any(r in (ud.get("roles") or []) for r in ("lightbar", "lightbar_rear", "cover_logo", "infinite_ring", "logo"))]
+        if lightbar_transport == "usb_hid" and lb_usb_devs:
+            lightbar_writable = daemon_conn or any(bool(ud.get("writable", hidraw_writable)) for ud in lb_usb_devs)
+        elif lightbar_transport == "usb_hid":
+            lightbar_writable = daemon_conn or hidraw_writable
+        else:
+            lightbar_writable = writable
+        leds_writable = daemon_conn or bool(perms.get("leds_writable", False)) or (bool(leds_path) and os.access(Path(leds_path) / "brightness", os.W_OK))
         supported_lb_effects = list(lighting.get("supported_lightbar_effects") or (["off", *RGB_MODES.keys()] if has_lightbar else []))
 
         kbd_bright = st.get("kbd_brightness")
@@ -1181,7 +1727,7 @@ class GuiBackendAdapter:
                     toggle_states[key] = st.get("turbo_led")
                 elif key == "battery_charge_limit":
                     val = setting_values.get("battery_charge_limit")
-                    toggle_states[key] = (int(val) <= 85) if isinstance(val, int) and not isinstance(val, bool) else (bool(val) if val is not None else None)
+                    toggle_states[key] = _parse_charge_limit_state(val)
                 else:
                     val = setting_values.get(key)
                     toggle_states[key] = bool(val) if val is not None else None
@@ -1198,7 +1744,7 @@ class GuiBackendAdapter:
         gpu_mode_meta = utilities.get("gpu_mode")
         gpu_mode_supported = bool(gpu_mode_meta.get("supported")) if gpu_mode_meta is not None else bool(settings_cap.get("gpu_mode"))
         gpu_mode_raw = st_settings.get("gpu_mode")
-        gpu_mode = int(gpu_mode_raw) if isinstance(gpu_mode_raw, int) else None
+        gpu_mode = int(gpu_mode_raw) if (isinstance(gpu_mode_raw, int) and not isinstance(gpu_mode_raw, bool)) else None
         if gpu_mode_supported and "gpu_mode" not in utilities:
             utilities["gpu_mode"] = {
                 "key": "gpu_mode",
@@ -1243,6 +1789,8 @@ class GuiBackendAdapter:
             "facer Module": "Loaded (conflicting)" if facer_loaded else "Not loaded",
         }
 
+        rgb_live = _probe_current_rgb(wmi_path) if (wmi_path and os.path.isdir(wmi_path)) else {}
+
         return GuiSnapshot(
             sys_vendor=vendor,
             product_name=product,
@@ -1281,6 +1829,9 @@ class GuiBackendAdapter:
             zone_count=zone_count,
             perkey_rgb=perkey_rgb,
             perkey_hid_ready=perkey_hid_ready,
+            perkey_hid_writable=perkey_hid_writable,
+            lightbar_writable=lightbar_writable,
+            leds_writable=leds_writable,
             supported_effects=supported_effects,
             has_kbd_rgb=has_kbd_rgb,
             has_lightbar=has_lightbar,
@@ -1288,6 +1839,12 @@ class GuiBackendAdapter:
             supported_lightbar_effects=supported_lb_effects,
             kbd_backlight_brightness=kbd_bright,
             kbd_backlight_max=kbd_max,
+            current_rgb_mode=rgb_live.get("mode"),
+            current_rgb_speed=rgb_live.get("speed"),
+            current_rgb_brightness=rgb_live.get("brightness"),
+            current_rgb_direction=rgb_live.get("direction"),
+            current_rgb_color=rgb_live.get("color"),
+            current_rgb_zones=rgb_live.get("zones"),
             has_magkey=bool(lighting.get("has_magkey", False)),
             has_dynamic_lighting=bool(lighting.get("has_dynamic_lighting", False)),
             oc_gpu_supported=bool(oc_caps.get("gpu_supported", bool(oc_offsets))),
@@ -1412,6 +1969,9 @@ class GuiBackendAdapter:
             zone_count=0 if perkey_fixture else (4 if has_kbd_rgb else 0),
             perkey_rgb=perkey_fixture,
             perkey_hid_ready=perkey_fixture,
+            perkey_hid_writable=perkey_fixture and writable,
+            lightbar_writable=has_lightbar and writable,
+            leds_writable=writable,
             supported_effects=(list(USB_RGB_EFFECTS.keys()) if perkey_fixture else (["off", *RGB_MODES.keys()] if has_kbd_rgb else [])),
             has_kbd_rgb=has_kbd_rgb,
             has_lightbar=has_lightbar,
@@ -1419,7 +1979,7 @@ class GuiBackendAdapter:
             supported_toggles=misc_caps,
             toggle_states=misc_state,
             gpu_mode_supported=bool(misc_caps.get("gpu_mux") or misc_caps.get("gpu_mode")),
-            gpu_mode=state.get("gpu_mode") if isinstance(state.get("gpu_mode"), int) else None,
+            gpu_mode=state.get("gpu_mode") if (isinstance(state.get("gpu_mode"), int) and not isinstance(state.get("gpu_mode"), bool)) else None,
             diagnostics=diags,
             remediation_hint=remediation,
         )
@@ -1458,6 +2018,7 @@ class GuiBackendAdapter:
             available_power_modes=list(st.available_power_modes or []),
             kbd_backlight_brightness=kbd_br,
             kbd_backlight_max=kbd_max,
+            leds_writable=bool(leds_path and os.access(Path(leds_path) / "brightness", os.W_OK)),
             diagnostics={"Vendor / Model": f"{vendor} {product}", "Driver Loaded": str(driver_loaded)},
             remediation_hint=None if writable else "Install predator_sense or run predatorsensed.",
         )
@@ -1536,17 +2097,22 @@ class GuiBackendAdapter:
             return
         raise NotImplementedError(f"Setting '{key}' is not supported by this backend")
 
-    def set_kbd_backlight_brightness(self, val: int, leds_path: Optional[str]) -> None:
+    def set_kbd_backlight_brightness(self, pct: int, leds_path: Optional[str]) -> None:
+        pct_clamped = max(0, min(100, int(pct)))
         if hasattr(self.backend, "set_kbd_brightness"):
-            self.backend.set_kbd_brightness(val)
+            self.backend.set_kbd_brightness(pct_clamped)
             return
         if leds_path:
-            Path(leds_path, "brightness").write_text(f"{val}\n", encoding="utf-8")
+            mx = _read_int(Path(leds_path) / "max_brightness") or 100
+            raw = round((pct_clamped / 100.0) * mx)
+            Path(leds_path, "brightness").write_text(f"{raw}\n", encoding="utf-8")
 
     def load_presets(self) -> Dict[str, dict]:
         if hasattr(self.backend, "load_presets"):
-            return self.backend.load_presets()
-        return PredatorSenseBackend.load_presets()
+            raw = self.backend.load_presets()
+        else:
+            raw = PredatorSenseBackend.load_presets()
+        return raw if isinstance(raw, dict) else {}
 
     def save_preset(self, name: str, data: dict) -> None:
         if hasattr(self.backend, "save_preset"):
@@ -1554,9 +2120,20 @@ class GuiBackendAdapter:
             return
         PredatorSenseBackend.save_preset(name, data)
 
+    def delete_preset(self, name: str) -> None:
+        if hasattr(self.backend, "delete_preset"):
+            self.backend.delete_preset(name)
+            return
+        p = PredatorSenseBackend.presets_path()
+        presets = self.load_presets()
+        if name in presets:
+            presets.pop(name, None)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(presets, indent=2), encoding="utf-8")
 
-def fade_in_widget(widget: Optional[QWidget], duration_ms: int = 180) -> None:
-    """Smoothly fade a page or tab widget in, detaching the effect afterwards for X11/Wayland safety."""
+
+def fade_in_widget(widget: Optional[QWidget], duration_ms: int = 220) -> None:
+    """Smoothly fade a page or tab widget in with OutCubic easing, detaching the effect afterwards."""
     if widget is None:
         return
     prev = getattr(widget, "_fade_anim", None)
@@ -1566,10 +2143,11 @@ def fade_in_widget(widget: Optional[QWidget], duration_ms: int = 180) -> None:
         widget.setGraphicsEffect(None)
         return
     eff = QGraphicsOpacityEffect(widget)
+    eff.setOpacity(0.35)
     widget.setGraphicsEffect(eff)
     anim = QPropertyAnimation(eff, b"opacity", widget)
     anim.setDuration(duration_ms)
-    anim.setStartValue(0.25)
+    anim.setStartValue(0.35)
     anim.setEndValue(1.0)
     anim.setEasingCurve(QEasingCurve.OutCubic)
     anim.finished.connect(lambda: widget.setGraphicsEffect(None))
@@ -1584,12 +2162,43 @@ def _wire_tab_fade(tabs: QTabWidget, duration_ms: int = 160) -> None:
 
 def _flash_copy_feedback(btn: QPushButton, text_to_copy: str, default_label: str, copied_label: str = "Copied ✓") -> None:
     """Copy text to clipboard and show brief inline feedback on the button."""
+    if not text_to_copy:
+        return
     cb = QApplication.clipboard()
-    if cb is not None and text_to_copy:
+    if cb is not None:
         cb.setText(text_to_copy)
     btn.setText(copied_label)
     btn.setProperty("copied", True)
-    QTimer.singleShot(1400, lambda: btn.setText(default_label) if btn else None)
+    btn.style().unpolish(btn)
+    btn.style().polish(btn)
+
+    def _restore() -> None:
+        try:
+            import shiboken6
+            if not shiboken6.isValid(btn):
+                return
+        except Exception:
+            pass
+        try:
+            btn.setText(default_label)
+            btn.setProperty("copied", False)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        except RuntimeError:
+            pass
+
+    prev = getattr(btn, "_copy_timer", None)
+    if prev is not None:
+        try:
+            prev.stop()
+        except RuntimeError:
+            pass
+    t = QTimer(btn)
+    t.setSingleShot(True)
+    t.setInterval(1400)
+    t.timeout.connect(_restore)
+    btn._copy_timer = t  # type: ignore[attr-defined]
+    t.start()
 
 
 class AnimatedToggle(QCheckBox):
@@ -1598,11 +2207,11 @@ class AnimatedToggle(QCheckBox):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._thumb_pos = 1.0 if self.isChecked() else 0.0
-        self._accent_color = QColor("#0EA5E9")
+        self._accent_color = QColor("#D7FEFA")
         self._anim = QPropertyAnimation(self, b"thumbPos", self)
-        self._anim.setDuration(150)
+        self._anim.setDuration(180)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.setFixedSize(44, 24)
+        self.setFixedSize(46, 24)
         self.setCursor(Qt.PointingHandCursor)
         self.toggled.connect(self._animate_to)
 
@@ -1620,9 +2229,14 @@ class AnimatedToggle(QCheckBox):
         self.update()
 
     def _animate_to(self, checked: bool) -> None:
+        target = 1.0 if checked else 0.0
         self._anim.stop()
+        if not _ANIMATIONS_ENABLED:
+            self._thumb_pos = target
+            self.update()
+            return
         self._anim.setStartValue(self._thumb_pos)
-        self._anim.setEndValue(1.0 if checked else 0.0)
+        self._anim.setEndValue(target)
         self._anim.start()
 
     def setChecked(self, checked: bool) -> None:  # noqa: N802
@@ -1641,24 +2255,22 @@ class AnimatedToggle(QCheckBox):
         r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
         radius = r.height() / 2.0
 
+        surf = _get_surface()
         if not self.isEnabled():
-            track_bg = QColor("#121216")
-            track_border = QColor("#27272A")
-            thumb_col = QColor("#52525B")
-        elif self._thumb_pos > 0.5:
-            track_bg = QColor(self._accent_color.red(), self._accent_color.green(), self._accent_color.blue(), 65)
-            track_border = self._accent_color
-            thumb_col = QColor("#FAFAFA")
+            track_bg = QColor(surf["card"])
+            track_border = QColor(surf["border"])
+            thumb_col = QColor(_TEXT_DISABLED)
         else:
-            track_bg = QColor("#14141A")
-            track_border = QColor("#3F3F46")
-            thumb_col = QColor("#A1A1AA")
+            t = max(0.0, min(1.0, self._thumb_pos))
+            track_bg = _lerp_color(QColor(surf["track"]), self._accent_color, t)
+            track_border = _lerp_color(QColor(surf["border_strong"]), self._accent_color, t)
+            thumb_col = _lerp_color(QColor(_TEXT_MUTED), QColor(_contrast_fg(self._accent_color)), t)
 
-        painter.setPen(QPen(track_border, 1.4))
+        painter.setPen(QPen(track_border, 1.2))
         painter.setBrush(QBrush(track_bg))
         painter.drawRoundedRect(r, radius, radius)
 
-        margin = 4.0
+        margin = 3.5
         d = r.height() - 2 * margin
         x = r.left() + margin + self._thumb_pos * (r.width() - 2 * margin - d)
         y = r.top() + margin
@@ -1671,14 +2283,14 @@ class AnimatedToggle(QCheckBox):
 class AnimatedTelemetryBar(QWidget):
     """Thin animated horizontal bar for thermal, RPM, or battery gauges."""
 
-    def __init__(self, accent: str = "#0EA5E9", parent: Optional[QWidget] = None) -> None:
+    def __init__(self, accent: str = "#D7FEFA", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._progress = 0.0
         self._bar_color = QColor(accent)
         self._anim = QPropertyAnimation(self, b"progress", self)
-        self._anim.setDuration(260)
+        self._anim.setDuration(280)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.setFixedHeight(4)
+        self.setFixedHeight(5)
 
     def _get_progress(self) -> float:
         return self._progress
@@ -1693,11 +2305,11 @@ class AnimatedTelemetryBar(QWidget):
         target = max(0.0, min(1.0, fraction))
         if color:
             self._bar_color = QColor(color)
-        if abs(target - self._progress) < 0.01:
+        self._anim.stop()
+        if not _ANIMATIONS_ENABLED or abs(target - self._progress) < 0.01:
             self._progress = target
             self.update()
             return
-        self._anim.stop()
         self._anim.setStartValue(self._progress)
         self._anim.setEndValue(target)
         self._anim.start()
@@ -1707,98 +2319,189 @@ class AnimatedTelemetryBar(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         w, h = float(self.width()), float(self.height())
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(QColor("#1E1E26")))
-        painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), 2.0, 2.0)
+        painter.setBrush(QBrush(QColor(_get_surface()["track"])))
+        painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), h / 2.0, h / 2.0)
         if self._progress > 0.0:
-            fill_w = max(4.0, w * self._progress)
+            fill_w = max(h, w * self._progress)
             painter.setBrush(QBrush(self._bar_color))
-            painter.drawRoundedRect(QRectF(0.0, 0.0, fill_w, h), 2.0, 2.0)
+            painter.drawRoundedRect(QRectF(0.0, 0.0, fill_w, h), h / 2.0, h / 2.0)
         painter.end()
 
 
 def _chamfer_path(rect: QRectF, tl: float = 0.0, tr: float = 0.0, br: float = 0.0, bl: float = 0.0) -> QPainterPath:
-    """Build a sharp angular chamfered QPainterPath."""
-    x1, y1, x2, y2 = rect.left(), rect.top(), rect.right(), rect.bottom()
+    """Build a clean rounded QPainterPath (legacy name retained for compatibility)."""
+    rad = max(0.0, min(18.0, max(tl, tr, br, bl))) if max(tl, tr, br, bl) > 0 else 12.0
     p = QPainterPath()
-    p.moveTo(x1 + tl, y1)
-    p.lineTo(x2 - tr, y1)
-    if tr > 0:
-        p.lineTo(x2, y1 + tr)
-    p.lineTo(x2, y2 - br)
-    if br > 0:
-        p.lineTo(x2 - br, y2)
-    p.lineTo(x1 + bl, y2)
-    if bl > 0:
-        p.lineTo(x1, y2 - bl)
-    p.lineTo(x1, y1 + tl)
-    p.closeSubpath()
+    p.addRoundedRect(rect, rad, rad)
     return p
 
 
 class ChamferedTabButton(QPushButton):
-    """PredatorSense 5.x topbar navigation tab with top-left 18x12 chamfer and cyan fade."""
+    """Slim icon-rail navigation button with smooth animated hover/check transitions."""
 
     def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
-        super().__init__(text, parent)
+        super().__init__(text.strip(), parent)
         self.setObjectName("NavBtn")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self._accent = QColor("#00C8EC")
-        self._hovered = False
-        self.setMinimumHeight(38)
+        self.setToolTip(text.strip())
+        self.setAccessibleName(text.strip())
+        self._accent = QColor("#D7FEFA")
+        self._hover_t = 0.0
+        self._check_t = 1.0 if self.isChecked() else 0.0
+        self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
+        self._hover_anim.setDuration(150)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim = QPropertyAnimation(self, b"checkT", self)
+        self._check_anim.setDuration(180)
+        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(self._on_toggled_anim)
+        self.setFixedSize(44, 44)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def _get_hover_t(self) -> float:
+        return self._hover_t
+
+    def _set_hover_t(self, val: float) -> None:
+        self._hover_t = max(0.0, min(1.0, val))
+        self.update()
+
+    hoverT = Property(float, _get_hover_t, _set_hover_t)  # type: ignore[arg-type]
+
+    def _get_check_t(self) -> float:
+        return self._check_t
+
+    def _set_check_t(self, val: float) -> None:
+        self._check_t = max(0.0, min(1.0, val))
+        self.update()
+
+    checkT = Property(float, _get_check_t, _set_check_t)  # type: ignore[arg-type]
+
+    def _anim_float(self, anim: QPropertyAnimation, cur: float, target: float) -> None:
+        anim.stop()
+        if not _ANIMATIONS_ENABLED:
+            if anim is self._hover_anim:
+                self._hover_t = target
+            else:
+                self._check_t = target
+            self.update()
+            return
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.start()
+
+    def _on_toggled_anim(self, checked: bool) -> None:
+        self._anim_float(self._check_anim, self._check_t, 1.0 if checked else 0.0)
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(checked)
+        if self.signalsBlocked() or not _ANIMATIONS_ENABLED:
+            self._check_anim.stop()
+            self._check_t = 1.0 if checked else 0.0
+            self.update()
 
     def set_accent(self, hex_color: str) -> None:
         self._accent = QColor(hex_color)
         self.update()
 
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(44, 44)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(44, 44)
+
     def enterEvent(self, event: Any) -> None:  # noqa: N802
-        self._hovered = True
-        self.update()
+        self._anim_float(self._hover_anim, self._hover_t, 1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event: Any) -> None:  # noqa: N802
-        self._hovered = False
-        self.update()
+        self._anim_float(self._hover_anim, self._hover_t, 0.0)
         super().leaveEvent(event)
 
-    def paintEvent(self, event: Any) -> None:  # noqa: N802
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-        path = _chamfer_path(r, tl=14.0, tr=2.0, br=2.0, bl=2.0)
+        r = QRectF(2.0, 2.0, self.width() - 4.0, self.height() - 4.0)
+        surf = _get_surface()
+        hover_fill = QColor(surf["tile"])
+        hover_fill.setAlpha(round(145 * self._hover_t))
+        active_fill = QColor(surf["tile"])
+        active_fill.setAlpha(round(255 * self._check_t))
+        fill = _lerp_color(hover_fill, active_fill, self._check_t)
+        if fill.alpha() > 2:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(fill))
+            painter.drawRoundedRect(r, 12.0, 12.0)
 
-        if self.isChecked():
-            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
-            grad.setColorAt(0.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 65))
-            grad.setColorAt(1.0, QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 10))
-            painter.fillPath(path, QBrush(grad))
-            painter.setPen(QPen(self._accent, 1.5))
-            painter.drawPath(path)
-        elif self._hovered:
-            painter.fillPath(path, QBrush(QColor(255, 255, 255, 14)))
-            painter.setPen(QPen(QColor("#808080"), 1.0))
-            painter.drawPath(path)
-        else:
-            painter.fillPath(path, QBrush(QColor(255, 255, 255, 4)))
-            painter.setPen(QPen(QColor("#2A323A"), 1.0))
-            painter.drawPath(path)
+        if not self.icon().isNull():
+            iw = max(18, self.iconSize().width())
+            ih = max(18, self.iconSize().height())
+            pix = self.icon().pixmap(iw, ih)
+            ix = int(r.center().x() - iw / 2.0)
+            iy = int(r.center().y() - ih / 2.0)
+            painter.drawPixmap(ix, iy, pix)
         painter.end()
-        super().paintEvent(event)
 
 
 class ChamferedModeButton(QPushButton):
-    """PredatorSense 5.x chamfered operating mode card button."""
+    """Matte pill operating mode button with smooth hover/selection interpolation."""
 
     def __init__(self, text: str, is_turbo: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(text, parent)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self._is_turbo = is_turbo
-        self._accent = QColor("#FF3399" if is_turbo else "#00C8EC")
-        self._hovered = False
-        self.setMinimumHeight(46)
+        self._accent = QColor(_TURBO_ACCENT if is_turbo else "#D7FEFA")
+        self._hover_t = 0.0
+        self._check_t = 1.0 if self.isChecked() else 0.0
+        self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim = QPropertyAnimation(self, b"checkT", self)
+        self._check_anim.setDuration(180)
+        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(lambda ch: self._anim_float(self._check_anim, self._check_t, 1.0 if ch else 0.0))
+        self.setMinimumHeight(42)
         if is_turbo:
             self.setObjectName("TurboBtn")
+
+    def _get_hover_t(self) -> float:
+        return self._hover_t
+
+    def _set_hover_t(self, val: float) -> None:
+        self._hover_t = max(0.0, min(1.0, val))
+        self.update()
+
+    hoverT = Property(float, _get_hover_t, _set_hover_t)  # type: ignore[arg-type]
+
+    def _get_check_t(self) -> float:
+        return self._check_t
+
+    def _set_check_t(self, val: float) -> None:
+        self._check_t = max(0.0, min(1.0, val))
+        self.update()
+
+    checkT = Property(float, _get_check_t, _set_check_t)  # type: ignore[arg-type]
+
+    def _anim_float(self, anim: QPropertyAnimation, cur: float, target: float) -> None:
+        anim.stop()
+        if not _ANIMATIONS_ENABLED:
+            if anim is self._hover_anim:
+                self._hover_t = target
+            else:
+                self._check_t = target
+            self.update()
+            return
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.start()
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(checked)
+        if self.signalsBlocked() or not _ANIMATIONS_ENABLED:
+            self._check_anim.stop()
+            self._check_t = 1.0 if checked else 0.0
+            self.update()
 
     def set_accent(self, hex_color: str) -> None:
         if not self._is_turbo:
@@ -1806,144 +2509,219 @@ class ChamferedModeButton(QPushButton):
             self.update()
 
     def enterEvent(self, event: Any) -> None:  # noqa: N802
-        self._hovered = True
-        self.update()
+        self._anim_float(self._hover_anim, self._hover_t, 1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event: Any) -> None:  # noqa: N802
-        self._hovered = False
-        self.update()
+        self._anim_float(self._hover_anim, self._hover_t, 0.0)
         super().leaveEvent(event)
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-        path = _chamfer_path(r, tl=13.0, tr=2.0, br=2.0, bl=2.0)
+        surf = _get_surface()
+        active_col = QColor(_TURBO_ACCENT) if self._is_turbo else self._accent
 
-        if self.isChecked():
-            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
-            dark_stop = QColor("#2A0912" if self._is_turbo else "#004450")
-            bright_stop = QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 195)
-            grad.setColorAt(0.0, dark_stop)
-            grad.setColorAt(1.0, bright_stop)
-            painter.fillPath(path, QBrush(grad))
-            border_col = QColor("#FF66B2" if self._is_turbo else "#81ECFF")
-            painter.setPen(QPen(border_col, 1.8))
-            painter.drawPath(path)
+        base_fill = _lerp_color(QColor(surf["tile"]), QColor(surf["tile_hover"]), self._hover_t)
+        fill = _lerp_color(base_fill, active_col, self._check_t)
+        base_border = _lerp_color(QColor(surf["border"]), QColor(surf["border_strong"]), self._hover_t)
+        border = _lerp_color(base_border, active_col, self._check_t)
+        painter.setBrush(QBrush(fill))
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(r, 14.0, 14.0)
+
+        if not self.isEnabled():
+            txt_col = QColor(_TEXT_DISABLED)
         else:
-            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
-            grad.setColorAt(0.0, QColor("#040608"))
-            grad.setColorAt(1.0, QColor("#181D22" if self._hovered else "#101418"))
-            painter.fillPath(path, QBrush(grad))
-            painter.setPen(QPen(QColor(self._accent if self._hovered else "#2E363E"), 1.3))
-            painter.drawPath(path)
-
-        painter.setPen(QPen(QColor("#FFFFFF" if (self.isChecked() or self.isEnabled()) else "#52525B")))
+            active_fg = QColor(_contrast_fg(active_col))
+            txt_col = _lerp_color(QColor(_TEXT_PRIMARY), active_fg, self._check_t)
+        painter.setPen(QPen(txt_col))
         font = painter.font()
         font.setBold(True)
-        font.setPointSize(10)
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.0)
+        font.setPointSizeF(8.75)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.35)
         painter.setFont(font)
         painter.drawText(r, Qt.AlignCenter, self.text())
         painter.end()
 
 
 class HexPillButton(QPushButton):
-    """PredatorSense 5.x hexagonal pointed pill button for Fan Auto/Max/Custom."""
+    """Matte capsule pill button for Fan Auto/Max/Custom with smooth state transitions."""
 
     def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(text, parent)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self._accent = QColor("#00C8EC")
-        self._hovered = False
+        self._accent = QColor("#D7FEFA")
+        self._hover_t = 0.0
+        self._check_t = 1.0 if self.isChecked() else 0.0
+        self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim = QPropertyAnimation(self, b"checkT", self)
+        self._check_anim.setDuration(180)
+        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(lambda ch: self._anim_float(self._check_anim, self._check_t, 1.0 if ch else 0.0))
         self.setMinimumHeight(36)
+
+    def _get_hover_t(self) -> float:
+        return self._hover_t
+
+    def _set_hover_t(self, val: float) -> None:
+        self._hover_t = max(0.0, min(1.0, val))
+        self.update()
+
+    hoverT = Property(float, _get_hover_t, _set_hover_t)  # type: ignore[arg-type]
+
+    def _get_check_t(self) -> float:
+        return self._check_t
+
+    def _set_check_t(self, val: float) -> None:
+        self._check_t = max(0.0, min(1.0, val))
+        self.update()
+
+    checkT = Property(float, _get_check_t, _set_check_t)  # type: ignore[arg-type]
+
+    def _anim_float(self, anim: QPropertyAnimation, cur: float, target: float) -> None:
+        anim.stop()
+        if not _ANIMATIONS_ENABLED:
+            if anim is self._hover_anim:
+                self._hover_t = target
+            else:
+                self._check_t = target
+            self.update()
+            return
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.start()
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(checked)
+        if self.signalsBlocked() or not _ANIMATIONS_ENABLED:
+            self._check_anim.stop()
+            self._check_t = 1.0 if checked else 0.0
+            self.update()
 
     def set_accent(self, hex_color: str) -> None:
         self._accent = QColor(hex_color)
         self.update()
 
     def enterEvent(self, event: Any) -> None:  # noqa: N802
-        self._hovered = True
-        self.update()
+        self._anim_float(self._hover_anim, self._hover_t, 1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event: Any) -> None:  # noqa: N802
-        self._hovered = False
-        self.update()
+        self._anim_float(self._hover_anim, self._hover_t, 0.0)
         super().leaveEvent(event)
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-        mid_y = r.center().y()
-        cut = 9.0
-        path = QPainterPath()
-        path.moveTo(r.left() + cut, r.top())
-        path.lineTo(r.right() - cut, r.top())
-        path.lineTo(r.right(), mid_y)
-        path.lineTo(r.right() - cut, r.bottom())
-        path.lineTo(r.left() + cut, r.bottom())
-        path.lineTo(r.left(), mid_y)
-        path.closeSubpath()
+        surf = _get_surface()
 
-        if self.isChecked():
-            grad = QLinearGradient(r.topLeft(), r.bottomLeft())
-            grad.setColorAt(0.0, self._accent)
-            grad.setColorAt(1.0, QColor("#004450"))
-            painter.fillPath(path, QBrush(grad))
-            painter.setPen(QPen(QColor("#81ECFF"), 1.6))
-            painter.drawPath(path)
+        base_fill = _lerp_color(QColor(surf["tile"]), QColor(surf["tile_hover"]), self._hover_t)
+        fill = _lerp_color(base_fill, self._accent, self._check_t)
+        base_border = _lerp_color(QColor(surf["border"]), QColor(surf["border_strong"]), self._hover_t)
+        border = _lerp_color(base_border, self._accent, self._check_t)
+        painter.setBrush(QBrush(fill))
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(r, 15.0, 15.0)
+
+        if not self.isEnabled():
+            txt_col = QColor(_TEXT_DISABLED)
         else:
-            painter.fillPath(path, QBrush(QColor(255, 255, 255, 18 if self._hovered else 10)))
-            painter.setPen(QPen(QColor(self._accent if self._hovered else "#323840"), 1.2))
-            painter.drawPath(path)
-
-        painter.setPen(QPen(QColor("#FFFFFF" if self.isEnabled() else "#52525B")))
+            txt_col = _lerp_color(QColor(_TEXT_PRIMARY), QColor(_contrast_fg(self._accent)), self._check_t)
+        painter.setPen(QPen(txt_col))
         font = painter.font()
         font.setBold(True)
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.9)
+        font.setPointSizeF(8.5)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.35)
         painter.setFont(font)
         painter.drawText(r, Qt.AlignCenter, self.text())
         painter.end()
 
 
 class RadialArcGauge(QWidget):
-    """PredatorSense 5.x 270-degree radial arc gauge with animated sweep and tick marks."""
+    """Sleek rounded-cap ring gauge with smooth arc sweep and numeric interpolation."""
 
-    def __init__(self, accent: str = "#00C8EC", parent: Optional[QWidget] = None) -> None:
+    def __init__(self, accent: str = "#D7FEFA", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._progress = 0.0
         self._value_text = "--"
         self._accent = QColor(accent)
         self._arc_color = QColor(accent)
+        self._num_start: Optional[float] = None
+        self._num_target: Optional[float] = None
+        self._num_disp: Optional[float] = None
+        self._num_suffix = ""
         self._anim = QPropertyAnimation(self, b"progress", self)
-        self._anim.setDuration(260)
+        self._anim.setDuration(340)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.setMinimumSize(108, 92)
-        self.setFixedHeight(96)
+        self._anim_t = 1.0
+        self._t_start = 0.0
+        self.setMinimumSize(108, 94)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        fm = QFontMetrics(self.font())
+        h = max(98, fm.height() * 5 + 18)
+        return QSize(max(116, h + 16), h)
 
     def _get_progress(self) -> float:
         return self._progress
 
     def _set_progress(self, val: float) -> None:
+        prev_span = self._target_progress - self._t_start if hasattr(self, "_target_progress") else 0.0
         self._progress = max(0.0, min(1.0, val))
+        if self._num_start is not None and self._num_target is not None:
+            if abs(prev_span) > 1e-4:
+                frac = max(0.0, min(1.0, (self._progress - self._t_start) / prev_span))
+            else:
+                frac = 1.0
+            self._num_disp = self._num_start + (self._num_target - self._num_start) * frac
+            self._value_text = f"{round(self._num_disp)}{self._num_suffix}"
         self.update()
 
     progress = Property(float, _get_progress, _set_progress)  # type: ignore[arg-type]
 
+    def _parse_numeric_label(self, text: str) -> Tuple[Optional[float], str]:
+        import re
+        m = re.match(r"^(-?\d+)([\s\S]*)$", text.strip())
+        if m:
+            try:
+                return float(m.group(1)), m.group(2)
+            except ValueError:
+                return None, ""
+        return None, ""
+
     def set_value(self, fraction: float, text: str, color: Optional[str] = None) -> None:
-        self._value_text = text
         if color:
             self._arc_color = QColor(color)
         target = max(0.0, min(1.0, fraction))
-        if not _ANIMATIONS_ENABLED or abs(target - self._progress) < 0.01:
+        num_val, suffix = self._parse_numeric_label(text)
+        self._anim.stop()
+        if not _ANIMATIONS_ENABLED or not self.isVisible() or abs(target - self._progress) < 0.01:
             self._progress = target
+            self._num_start = num_val
+            self._num_target = num_val
+            self._num_disp = num_val
+            self._num_suffix = suffix
+            self._value_text = text
             self.update()
             return
-        self._anim.stop()
+        self._t_start = self._progress
+        self._target_progress = target
+        if num_val is not None:
+            self._num_start = self._num_disp if (self._num_disp is not None and self._num_suffix == suffix) else 0.0
+            self._num_target = num_val
+            self._num_suffix = suffix
+        else:
+            self._num_start = None
+            self._num_target = None
+            self._num_disp = None
+            self._value_text = text
         self._anim.setStartValue(self._progress)
         self._anim.setEndValue(target)
         self._anim.start()
@@ -1951,59 +2729,57 @@ class RadialArcGauge(QWidget):
     def paintEvent(self, _event: Any) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        size = min(self.width(), self.height()) - 10.0
-        cx, cy = self.width() / 2.0, self.height() / 2.0 + 4.0
+        size = min(self.width(), self.height()) - 16.0
+        cx, cy = self.width() / 2.0, self.height() / 2.0 + 2.0
         arc_rect = QRectF(cx - size / 2.0, cy - size / 2.0, size, size)
-        outer_rect = arc_rect.adjusted(-5.0, -5.0, 5.0, 5.0)
 
-        # Outer subtle Predator bracket arcs (#003E46)
-        bracket_pen = QPen(QColor("#003E46"), 2.0)
-        painter.setPen(bracket_pen)
-        painter.drawArc(outer_rect, 150 * 16, 65 * 16)
-        painter.drawArc(outer_rect, -35 * 16, 65 * 16)
-
-        # Background 270-degree track (start 225 deg, sweep -270 deg clockwise)
-        track_pen = QPen(QColor("#1A232C"), 7.0, Qt.SolidLine, Qt.FlatCap)
+        # Sleek matte rounded-cap track
+        track_pen = QPen(QColor(_get_surface()["track"]), 7.5, Qt.SolidLine, Qt.RoundCap)
         painter.setPen(track_pen)
         painter.drawArc(arc_rect, 225 * 16, -270 * 16)
 
-        # Segmented radial tick marks
-        tick_pen = QPen(QColor("#2A3844"), 1.3)
-        painter.setPen(tick_pen)
-        rad_in = size / 2.0 - 9.0
-        rad_out = size / 2.0 - 5.0
-        for step in range(10):
-            ang_deg = 225.0 - step * 30.0
-            ang = math.radians(ang_deg)
-            x1 = cx + rad_in * math.cos(ang)
-            y1 = cy - rad_in * math.sin(ang)
-            x2 = cx + rad_out * math.cos(ang)
-            y2 = cy - rad_out * math.sin(ang)
-            painter.drawLine(int(x1), int(y1), int(x2), int(y2))
-
-        # Active sweep arc
+        # Smooth active arc
         if self._progress > 0.005:
             span = -270.0 * self._progress
-            grad = QLinearGradient(arc_rect.bottomLeft(), arc_rect.topRight())
-            grad.setColorAt(0.0, QColor("#00B4FF"))
-            grad.setColorAt(1.0, self._arc_color)
-            val_pen = QPen(QBrush(grad), 7.5, Qt.SolidLine, Qt.RoundCap)
+            val_pen = QPen(self._arc_color, 7.5, Qt.SolidLine, Qt.RoundCap)
             painter.setPen(val_pen)
             painter.drawArc(arc_rect, 225 * 16, int(span * 16))
 
-        # Center numeric readout
-        painter.setPen(QPen(QColor("#FFFFFF")))
-        font = painter.font()
-        font.setFamily("JetBrains Mono")
-        font.setBold(True)
-        font.setPointSize(13 if len(self._value_text) <= 6 else 10)
-        painter.setFont(font)
-        painter.drawText(arc_rect, Qt.AlignCenter, self._value_text)
+        # Center numeric readout (supports optional "VALUE\nUNIT" two-line display e.g. "2840\nRPM")
+        lines = self._value_text.split("\n", 1)
+        if len(lines) == 2:
+            main_txt, unit_txt = lines
+            main_font = QFont(self.font())
+            main_font.setFamily("JetBrainsMono NF")
+            main_font.setBold(True)
+            main_font.setPointSizeF(11.5 if len(main_txt) <= 5 else 9.5)
+            unit_font = QFont(self.font())
+            unit_font.setFamily("Poppins")
+            unit_font.setBold(False)
+            unit_font.setPointSizeF(7.25)
+            m_fm = QFontMetrics(main_font)
+            u_fm = QFontMetrics(unit_font)
+            total_h = m_fm.height() + u_fm.height() - 3
+            top_y = arc_rect.center().y() - total_h / 2.0
+            painter.setPen(QPen(QColor(_TEXT_PRIMARY)))
+            painter.setFont(main_font)
+            painter.drawText(QRectF(arc_rect.left(), top_y, arc_rect.width(), m_fm.height()), Qt.AlignCenter, main_txt)
+            painter.setPen(QPen(QColor(_TEXT_MUTED)))
+            painter.setFont(unit_font)
+            painter.drawText(QRectF(arc_rect.left(), top_y + m_fm.height() - 3, arc_rect.width(), u_fm.height()), Qt.AlignCenter, unit_txt)
+        else:
+            painter.setPen(QPen(QColor(_TEXT_PRIMARY)))
+            font = QFont(self.font())
+            font.setFamily("JetBrainsMono NF")
+            font.setBold(True)
+            font.setPointSizeF(12.0 if len(self._value_text) <= 6 else 9.5)
+            painter.setFont(font)
+            painter.drawText(arc_rect, Qt.AlignCenter, self._value_text)
         painter.end()
 
 
 class SectionCard(QFrame):
-    """PredatorSense 5.x chamfered obsidian/cyan card with optional layout reorder buttons."""
+    """Matte #1A1D1D card with generous 18px rounded corners and optional reorder buttons."""
 
     def __init__(
         self,
@@ -2015,10 +2791,10 @@ class SectionCard(QFrame):
         super().__init__(parent)
         self.setObjectName(object_name)
         self.card_id = card_id
-        self._accent = QColor("#00C8EC")
+        self._accent = QColor("#D7FEFA")
         self._is_hero = object_name == "HeroCard"
         self.vbox = QVBoxLayout(self)
-        self.vbox.setContentsMargins(16, 14, 16, 14)
+        self.vbox.setContentsMargins(18, 15, 18, 15)
         self.vbox.setSpacing(12)
         self.btn_move_up: Optional[QPushButton] = None
         self.btn_move_down: Optional[QPushButton] = None
@@ -2046,6 +2822,11 @@ class SectionCard(QFrame):
         self._accent = QColor(hex_color)
         self.update()
 
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self.vbox.setContentsMargins(dt["card_mx"], dt["card_my"], dt["card_mx"], dt["card_my"])
+        self.vbox.setSpacing(dt["card_gap"])
+
     def set_reorder_visible(self, visible: bool) -> None:
         if self.btn_move_up is not None:
             self.btn_move_up.setVisible(visible)
@@ -2055,34 +2836,26 @@ class SectionCard(QFrame):
     def paintEvent(self, _event: Any) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-        path = _chamfer_path(r, tl=2.0, tr=14.0, br=14.0, bl=2.0)
-        grad = QLinearGradient(r.topLeft(), r.bottomRight())
-        grad.setColorAt(0.0, QColor(4, 12, 16, 225))
-        grad.setColorAt(1.0, QColor(0, 24, 28, 210))
-        painter.fillPath(path, QBrush(grad))
-        alpha = 180 if self._is_hero else 72
-        painter.setPen(QPen(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), alpha), 1.2))
-        painter.drawPath(path)
-
-        # Corner deco tick
-        tick_pen = QPen(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 140), 2.0)
-        painter.setPen(tick_pen)
-        painter.drawLine(int(r.left() + 4), int(r.top() + 1), int(r.left() + 26), int(r.top() + 1))
+        r = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        surf = _get_surface()
+        painter.setBrush(QBrush(QColor(surf["card"])))
+        border_col = QColor(surf["border_strong"] if self._is_hero else surf["border"])
+        painter.setPen(QPen(border_col, 1.0))
+        painter.drawRoundedRect(r, 18.0, 18.0)
         painter.end()
 
 
 class TelemetryTile(QFrame):
-    """PredatorSense 5.x telemetry tile featuring a 270° radial arc gauge + live status dot."""
+    """Clean telemetry tile featuring a radial arc gauge and live status dot."""
 
     def __init__(self, title: str, icon_name: str, accent: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("MetricTile")
-        self.setMinimumWidth(165)
+        self.setMinimumWidth(150)
         self._accent = accent
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(4)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(12, 9, 12, 9)
+        self._layout.setSpacing(4)
 
         top = QHBoxLayout()
         top.setSpacing(6)
@@ -2092,29 +2865,33 @@ class TelemetryTile(QFrame):
         title_lbl = QLabel(title.upper())
         title_lbl.setObjectName("SectionTitle")
         self.status_dot = QLabel("●")
-        self.status_dot.setStyleSheet("font-size: 9px; color: #52525B;")
+        self.status_dot.setStyleSheet(f"font-size: 7.5pt; color: {_TEXT_DISABLED};")
         top.addWidget(self.icon_lbl)
         top.addWidget(title_lbl)
         top.addStretch()
         top.addWidget(self.status_dot)
-        layout.addLayout(top)
+        self._layout.addLayout(top)
 
         self.gauge = RadialArcGauge(accent)
-        layout.addWidget(self.gauge)
+        self._layout.addWidget(self.gauge)
 
-        # Kept for backwards compatibility with callers/tests
         self.value_lbl = QLabel("--")
         self.value_lbl.hide()
 
         self.sub_lbl = QLabel("")
         self.sub_lbl.setObjectName("MutedText")
         self.sub_lbl.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.sub_lbl)
+        self.sub_lbl.setWordWrap(True)
+        self._layout.addWidget(self.sub_lbl)
 
         self.progress_bar = AnimatedTelemetryBar(accent)
         self.progress_bar.hide()
 
         self.set_accent(accent)
+
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self._layout.setContentsMargins(dt["tile_mx"], dt["tile_my"], dt["tile_mx"], dt["tile_my"])
 
     def set_accent(self, color: str) -> None:
         self._accent = color
@@ -2134,9 +2911,9 @@ class TelemetryTile(QFrame):
         self.value_lbl.setText(value)
         self.sub_lbl.setText(subtitle)
         self.sub_lbl.setVisible(bool(subtitle))
-        dot_col = bar_color or value_color or (self._accent if value != "--" else "#3F3F46")
-        self.status_dot.setStyleSheet(f"font-size: 9px; color: {dot_col};")
-        short_val = value.replace(" RPM", "").replace("Sleeping", "IDLE")
+        dot_col = bar_color or value_color or (self._accent if value != "--" else _TEXT_DISABLED)
+        self.status_dot.setStyleSheet(f"font-size: 7.5pt; color: {dot_col};")
+        short_val = value.replace(" RPM", "\nRPM").replace("Sleeping", "IDLE")
         self.gauge.set_value(progress if progress is not None else 0.0, short_val, bar_color or value_color or self._accent)
 
 
@@ -2154,10 +2931,10 @@ def _temp_color(temp_c: Optional[int], accent: str) -> str:
     if temp_c is None:
         return accent
     if temp_c >= 85:
-        return "#EF4444"
+        return _COLOR_RED
     if temp_c >= 68:
-        return "#F59E0B"
-    return "#10B981"
+        return _COLOR_AMBER
+    return _COLOR_GREEN
 
 
 def _apply_card_order(layout: QVBoxLayout, cards: Dict[str, SectionCard], order: List[str]) -> None:
@@ -2196,6 +2973,17 @@ def _wire_card_reorder(
                 found.append(w.card_id)
         return found or list(default_order)
 
+    def _sync_edges() -> None:
+        cur = _current_order()
+        for i, cid in enumerate(cur):
+            c = cards.get(cid)
+            if c is None:
+                continue
+            if c.btn_move_up is not None:
+                c.btn_move_up.setEnabled(i > 0)
+            if c.btn_move_down is not None:
+                c.btn_move_down.setEnabled(i < len(cur) - 1)
+
     def _move(cid: str, delta: int) -> None:
         cur = _current_order()
         if cid not in cur:
@@ -2205,6 +2993,7 @@ def _wire_card_reorder(
         if 0 <= nxt < len(cur):
             cur[idx], cur[nxt] = cur[nxt], cur[idx]
             _apply_card_order(layout, cards, cur)
+            _sync_edges()
             prefs = load_ui_prefs()
             prefs.setdefault("card_orders", {})[page_key] = cur
             save_ui_prefs(prefs)
@@ -2219,9 +3008,12 @@ def _wire_card_reorder(
         btn_reset.setVisible(checked)
         for card in cards.values():
             card.set_reorder_visible(checked)
+        if checked:
+            _sync_edges()
 
     def _reset_order() -> None:
         _apply_card_order(layout, cards, list(default_order))
+        _sync_edges()
         prefs = load_ui_prefs()
         prefs.setdefault("card_orders", {}).pop(page_key, None)
         save_ui_prefs(prefs)
@@ -2232,6 +3024,7 @@ def _wire_card_reorder(
     saved_order = load_ui_prefs().get("card_orders", {}).get(page_key)
     if isinstance(saved_order, list) and saved_order:
         _apply_card_order(layout, cards, saved_order)
+    _sync_edges()
     return btn_cust, btn_reset
 
 
@@ -2250,39 +3043,43 @@ class OverviewPage(QWidget):
         self._accent = SERIES_ACCENTS["predator"]["accent"]
         self._power_buttons: Dict[str, QPushButton] = {}
         self._rendered_power_sig: Optional[Tuple[Tuple[str, str], ...]] = None
+        self._rendered_hw_sig: Optional[Tuple[Tuple[str, str], ...]] = None
+        self._rendered_cap_sig: Optional[Tuple[Tuple[str, str], ...]] = None
         self._fan_tiles: Dict[str, TelemetryTile] = {}
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(16)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(22, 18, 22, 18)
+        self._root_layout.setSpacing(14)
 
         hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(10)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         self.lbl_page_title = QLabel("Overview")
         self.lbl_page_title.setObjectName("PageTitle")
         self.lbl_model_sub = QLabel("Detecting hardware...")
         self.lbl_model_sub.setObjectName("MutedText")
+        self.lbl_model_sub.setWordWrap(True)
         title_box.addWidget(self.lbl_page_title)
         title_box.addWidget(self.lbl_model_sub)
-        hdr_row.addLayout(title_box)
-        hdr_row.addStretch()
+        hdr_row.addLayout(title_box, 1)
 
         self.lbl_active_mode_pill = QLabel("PROFILE: --")
         self.lbl_active_mode_pill.setObjectName("StatusPill")
+        self.lbl_active_mode_pill.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         hdr_row.addWidget(self.lbl_active_mode_pill)
-        root.addLayout(hdr_row)
+        self._root_layout.addLayout(hdr_row)
 
         # Honest Hardware Status Banner
         self.status_banner = QFrame()
         self.status_banner.setObjectName("BannerWarn")
         b_lay = QHBoxLayout(self.status_banner)
-        b_lay.setContentsMargins(14, 12, 14, 12)
+        b_lay.setContentsMargins(14, 11, 14, 11)
         b_lay.setSpacing(12)
         b_text = QVBoxLayout()
         b_text.setSpacing(4)
         self.lbl_banner_title = QLabel("Hardware Driver Notice")
-        self.lbl_banner_title.setStyleSheet("font-weight: 700; color: #FBBF24;")
+        self.lbl_banner_title.setStyleSheet(f"font-weight: 700; color: {_COLOR_AMBER};")
         self.lbl_banner_body = QLabel("")
         self.lbl_banner_body.setWordWrap(True)
         self.lbl_banner_body.setObjectName("MonoLabel")
@@ -2293,7 +3090,7 @@ class OverviewPage(QWidget):
         self.btn_pkexec_setup.clicked.connect(self._on_setup_pkexec)
         b_lay.addWidget(self.btn_pkexec_setup)
         self.status_banner.hide()
-        root.addWidget(self.status_banner)
+        self._root_layout.addWidget(self.status_banner)
 
         # Telemetry Grid
         self.telem_card = SectionCard("Live Telemetry", card_id="telem")
@@ -2312,7 +3109,7 @@ class OverviewPage(QWidget):
         self.fan_grid = QGridLayout()
         self.fan_grid.setSpacing(10)
         self.telem_card.vbox.addLayout(self.fan_grid)
-        root.addWidget(self.telem_card)
+        self._root_layout.addWidget(self.telem_card)
 
         # Quick Operating Mode Card
         self.power_card = SectionCard("Operating Profile", card_id="power")
@@ -2322,8 +3119,9 @@ class OverviewPage(QWidget):
         self.power_card.vbox.addLayout(self.power_btn_layout)
         self.lbl_power_hint = QLabel("Select an active thermal profile.")
         self.lbl_power_hint.setObjectName("MutedText")
+        self.lbl_power_hint.setWordWrap(True)
         self.power_card.vbox.addWidget(self.lbl_power_hint)
-        root.addWidget(self.power_card)
+        self._root_layout.addWidget(self.power_card)
 
         # Tabbed Summary Capabilities Card
         self.summary_card = SectionCard("System & Lighting Summary", card_id="summary")
@@ -2332,30 +3130,49 @@ class OverviewPage(QWidget):
 
         self.tab_hw_summary = QWidget()
         self.summary_grid = QGridLayout(self.tab_hw_summary)
-        self.summary_grid.setContentsMargins(8, 10, 8, 8)
+        self.summary_grid.setContentsMargins(10, 12, 10, 10)
         self.summary_grid.setHorizontalSpacing(24)
-        self.summary_grid.setVerticalSpacing(8)
+        self.summary_grid.setVerticalSpacing(10)
         self.summary_tabs.addTab(self.tab_hw_summary, "Hardware && Lighting")
 
         self.tab_cap_summary = QWidget()
         self.cap_grid = QGridLayout(self.tab_cap_summary)
-        self.cap_grid.setContentsMargins(8, 10, 8, 8)
+        self.cap_grid.setContentsMargins(10, 12, 10, 10)
         self.cap_grid.setHorizontalSpacing(24)
-        self.cap_grid.setVerticalSpacing(8)
+        self.cap_grid.setVerticalSpacing(10)
         self.summary_tabs.addTab(self.tab_cap_summary, "Capabilities && Profiles")
 
         self.summary_card.vbox.addWidget(self.summary_tabs)
-        root.addWidget(self.summary_card)
+        self._root_layout.addWidget(self.summary_card)
 
-        root.addStretch()
+        self._root_layout.addStretch()
         self._reorder_cards = {
             "telem": self.telem_card,
             "power": self.power_card,
             "summary": self.summary_card,
         }
         self.btn_customize_layout, self.btn_reset_layout = _wire_card_reorder(
-            "overview", root, self._reorder_cards, ["telem", "power", "summary"], hdr_row
+            "overview", self._root_layout, self._reorder_cards, ["telem", "power", "summary"], hdr_row
         )
+
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self._root_layout.setContentsMargins(dt["page_mx"], dt["page_my"], dt["page_mx"], dt["page_my"])
+        self._root_layout.setSpacing(dt["page_gap"])
+        for card in self._reorder_cards.values():
+            card.apply_density(density)
+        for tile in (self.tile_cpu, self.tile_gpu, self.tile_sys, self.tile_bat, *self._fan_tiles.values()):
+            tile.apply_density(density)
+
+    def show_connection_error(self, message: str) -> None:
+        self.status_banner.setObjectName("BannerError")
+        self.status_banner.style().unpolish(self.status_banner)
+        self.status_banner.style().polish(self.status_banner)
+        self.lbl_banner_title.setText("Backend Connection Error")
+        self.lbl_banner_title.setStyleSheet(f"font-weight: 700; color: {_COLOR_RED};")
+        self.lbl_banner_body.setText(message)
+        self.btn_pkexec_setup.hide()
+        self.status_banner.show()
 
     def update_state(self, snap: GuiSnapshot, accent: str) -> None:
         self._accent = accent
@@ -2367,18 +3184,29 @@ class OverviewPage(QWidget):
 
         # Banner
         if snap.remediation_hint or snap.facer_conflict:
+            is_err = (not snap.driver_loaded) or snap.facer_conflict
             self.status_banner.setObjectName("BannerError" if not snap.driver_loaded else "BannerWarn")
             self.status_banner.style().unpolish(self.status_banner)
             self.status_banner.style().polish(self.status_banner)
             msg = snap.remediation_hint or ""
             if snap.facer_conflict:
                 msg = (msg + "\n" if msg else "") + "Conflicting `facer` module is loaded. Blacklist `facer` and reload `predator_sense`."
-            self.lbl_banner_title.setText("Driver Offline" if not snap.driver_loaded else "Permissions / Service Notice")
+            if not snap.driver_loaded:
+                b_title = "Driver Offline"
+            elif snap.facer_conflict and not snap.remediation_hint:
+                b_title = "Driver Conflict"
+            elif snap.facer_conflict:
+                b_title = "Driver Conflict / Service Notice"
+            else:
+                b_title = "Permissions / Service Notice"
+            self.lbl_banner_title.setText(b_title)
             self.lbl_banner_title.setStyleSheet(
-                f"font-weight: 700; color: {'#F87171' if not snap.driver_loaded else '#FBBF24'};"
+                f"font-weight: 700; color: {_COLOR_RED if is_err and not snap.driver_loaded else _COLOR_AMBER};"
             )
             self.lbl_banner_body.setText(msg)
-            self.btn_pkexec_setup.setVisible(bool(shutil.which("pkexec")) and snap.driver_loaded and not snap.daemon_connected)
+            self.btn_pkexec_setup.setVisible(
+                bool(shutil.which("pkexec")) and snap.driver_loaded and not snap.daemon_connected and not snap.writable
+            )
             self.status_banner.show()
         else:
             self.status_banner.hide()
@@ -2427,7 +3255,7 @@ class OverviewPage(QWidget):
             self.tile_bat.show()
             ac_txt = "AC Online" if snap.ac_online else ("On Battery" if snap.ac_online is False else (snap.battery_status or ""))
             lim_txt = f" • Cap {snap.charge_threshold}%" if snap.charge_threshold and snap.charge_threshold < 100 else ""
-            b_col = "#10B981" if snap.battery_pct >= 30 else "#F59E0B"
+            b_col = _COLOR_GREEN if snap.battery_pct >= 30 else _COLOR_AMBER
             self.tile_bat.set_reading(
                 f"{snap.battery_pct}%",
                 f"{ac_txt}{lim_txt}".strip(" •"),
@@ -2437,13 +3265,10 @@ class OverviewPage(QWidget):
         else:
             self.tile_bat.hide()
 
-        # Dynamic fan tiles
+        # Dynamic fan tiles (ghost-free rebuild)
         desired_keys = [f.key for f in snap.fans]
         if list(self._fan_tiles.keys()) != desired_keys:
-            while self.fan_grid.count():
-                item = self.fan_grid.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+            _clear_layout_widgets(self.fan_grid)
             self._fan_tiles.clear()
             for col, fan in enumerate(snap.fans):
                 tile = TelemetryTile(fan.label, "status-fan.svg", accent)
@@ -2459,16 +3284,17 @@ class OverviewPage(QWidget):
             fan_prog = min(1.0, max(0.0, (fan.rpm or 0) / 6000.0)) if fan.rpm is not None else None
             tile.set_reading(rpm_txt, f"Mode: {mode_txt}{pct_txt}", progress=fan_prog, bar_color=accent)
 
-        # Quick power buttons
+        # Quick power buttons (ghost-free rebuild)
         modes = snap.available_power_modes or (list(POWER_MODES) if snap.driver_loaded else [])
         sig = tuple((m, snap.power_mode_labels.get(m, m).upper()) for m in modes)
         if sig != self._rendered_power_sig:
             for btn in self._power_buttons.values():
                 self.power_group.removeButton(btn)
+                btn.hide()
+                btn.setParent(None)
                 btn.deleteLater()
             self._power_buttons.clear()
-            while self.power_btn_layout.count():
-                self.power_btn_layout.takeAt(0)
+            _clear_layout_widgets(self.power_btn_layout)
             for m, lbl in sig:
                 btn = ChamferedModeButton(lbl, is_turbo=(m == "turbo"))
                 btn.set_accent(accent)
@@ -2491,13 +3317,7 @@ class OverviewPage(QWidget):
         else:
             self.lbl_power_hint.setText("Profile state unavailable" if not snap.driver_loaded else "Select an active thermal profile.")
 
-        # Summary grids (split cleanly across 2 sub-tabs)
-        for grid in (self.summary_grid, self.cap_grid):
-            while grid.count():
-                item = grid.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-
+        # Summary grids (avoid unnecessary widget churn when unchanged)
         kbd_label = KEYBOARD_MODE_LABELS.get(snap.keyboard_mode, snap.keyboard_mode)
         if snap.perkey_rgb and not snap.perkey_hid_ready:
             kbd_label += " (waiting for USB permission)"
@@ -2531,16 +3351,37 @@ class OverviewPage(QWidget):
             ctrl_summary = f"{ctrl_summary}  •  [{', '.join(cap_flags)}]"
         cap_rows.append(("Machine Utilities", ctrl_summary))
 
-        for grid, rows in ((self.summary_grid, hw_rows), (self.cap_grid, cap_rows)):
-            for row_idx, (k, v) in enumerate(rows):
+        hw_sig = tuple(hw_rows)
+        if hw_sig != self._rendered_hw_sig:
+            _clear_layout_widgets(self.summary_grid)
+            for row_idx, (k, v) in enumerate(hw_rows):
                 kl = QLabel(k)
                 kl.setObjectName("MutedText")
+                kl.setMinimumHeight(20)
                 vl = QLabel(v)
                 vl.setObjectName("MonoLabel")
                 vl.setWordWrap(True)
-                grid.addWidget(kl, row_idx, 0)
-                grid.addWidget(vl, row_idx, 1)
-            grid.setColumnStretch(1, 1)
+                vl.setMinimumHeight(20)
+                self.summary_grid.addWidget(kl, row_idx, 0)
+                self.summary_grid.addWidget(vl, row_idx, 1)
+            self.summary_grid.setColumnStretch(1, 1)
+            self._rendered_hw_sig = hw_sig
+
+        cap_sig = tuple(cap_rows)
+        if cap_sig != self._rendered_cap_sig:
+            _clear_layout_widgets(self.cap_grid)
+            for row_idx, (k, v) in enumerate(cap_rows):
+                kl = QLabel(k)
+                kl.setObjectName("MutedText")
+                kl.setMinimumHeight(20)
+                vl = QLabel(v)
+                vl.setObjectName("MonoLabel")
+                vl.setWordWrap(True)
+                vl.setMinimumHeight(20)
+                self.cap_grid.addWidget(kl, row_idx, 0)
+                self.cap_grid.addWidget(vl, row_idx, 1)
+            self.cap_grid.setColumnStretch(1, 1)
+            self._rendered_cap_sig = cap_sig
 
 
 class PerformanceFansPage(QWidget):
@@ -2557,12 +3398,16 @@ class PerformanceFansPage(QWidget):
         self._on_fan_mode = on_fan_mode
         self._power_buttons: Dict[str, QPushButton] = {}
         self._rendered_sig: Optional[Tuple[Tuple[str, str], ...]] = None
+        self._rendered_oc_sig: Optional[Tuple[Tuple[str, str], ...]] = None
         self._fan_sliders: Dict[str, Tuple[QSlider, QLabel, QLabel, AnimatedTelemetryBar]] = {}
         self._rendered_fans: List[str] = []
+        self._dirty_fans: set[str] = set()
+        self._last_fan_modes: Dict[str, Optional[str]] = {}
+        self._accent = SERIES_ACCENTS["predator"]["accent"]
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(16)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(22, 18, 22, 18)
+        self._root_layout.setSpacing(14)
 
         hdr_row = QHBoxLayout()
         hdr = QVBoxLayout()
@@ -2571,15 +3416,15 @@ class PerformanceFansPage(QWidget):
         title.setObjectName("PageTitle")
         sub = QLabel("Configure thermal power limits, custom fan targets, and GPU overclocking.")
         sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
         hdr.addWidget(title)
         hdr.addWidget(sub)
-        hdr_row.addLayout(hdr)
-        hdr_row.addStretch()
-        root.addLayout(hdr_row)
+        hdr_row.addLayout(hdr, 1)
+        self._root_layout.addLayout(hdr_row)
 
         self.perf_tabs = QTabWidget()
         _wire_tab_fade(self.perf_tabs)
-        root.addWidget(self.perf_tabs, 1)
+        self._root_layout.addWidget(self.perf_tabs, 1)
 
         # Tab 0: Power & Fans
         self.tab_thermal = QWidget()
@@ -2620,10 +3465,13 @@ class PerformanceFansPage(QWidget):
         self.fan_card.vbox.addWidget(self.lbl_no_fans)
 
         apply_row = QHBoxLayout()
-        apply_row.addStretch()
+        self.lbl_fan_hint = QLabel("Switch to Custom to adjust individual fan speeds.")
+        self.lbl_fan_hint.setObjectName("MutedText")
+        self.lbl_fan_hint.setWordWrap(True)
+        apply_row.addWidget(self.lbl_fan_hint, 1)
         self.btn_apply_fans = QPushButton("Apply Fan Speeds")
         self.btn_apply_fans.setObjectName("PrimaryBtn")
-        self.btn_apply_fans.clicked.connect(lambda: self._handle_fan_mode("custom"))
+        self.btn_apply_fans.clicked.connect(self._apply_custom_fan_speeds)
         apply_row.addWidget(self.btn_apply_fans)
         self.fan_card.vbox.addLayout(apply_row)
         therm_lay.addWidget(self.fan_card)
@@ -2634,6 +3482,7 @@ class PerformanceFansPage(QWidget):
         self.btn_customize_layout, self.btn_reset_layout = _wire_card_reorder(
             "performance", therm_lay, self._reorder_cards, ["power", "fans"], hdr_row
         )
+        self.perf_tabs.currentChanged.connect(self._sync_reorder_visibility)
 
         # Tab 1: Graphics & Tuning
         self.tab_oc = QWidget()
@@ -2643,8 +3492,8 @@ class PerformanceFansPage(QWidget):
 
         self.oc_card = SectionCard("Graphics & Factory Overclock Profiles")
         self.oc_grid = QGridLayout()
-        self.oc_grid.setHorizontalSpacing(24)
-        self.oc_grid.setVerticalSpacing(6)
+        self.oc_grid.setHorizontalSpacing(28)
+        self.oc_grid.setVerticalSpacing(8)
         self.oc_card.vbox.addLayout(self.oc_grid)
         self.oc_card.hide()
         oc_lay.addWidget(self.oc_card)
@@ -2652,31 +3501,67 @@ class PerformanceFansPage(QWidget):
         self.oc_empty_card = SectionCard("Graphics & Tuning Status")
         self.lbl_oc_empty = QLabel("Your laptop uses standard factory graphics clocks.")
         self.lbl_oc_empty.setObjectName("MutedText")
+        self.lbl_oc_empty.setWordWrap(True)
         self.oc_empty_card.vbox.addWidget(self.lbl_oc_empty)
         oc_lay.addWidget(self.oc_empty_card)
         oc_lay.addStretch()
         self.perf_tabs.addTab(self.tab_oc, "Graphics && Tuning")
 
-    def _handle_fan_mode(self, mode: str) -> None:
-        if mode == "custom":
-            speeds = {k: sld.value() for k, (sld, _, _, _) in self._fan_sliders.items()}
-            self._on_fan_mode("custom", speeds)
-        else:
-            self._on_fan_mode(mode, None)
+    def _sync_reorder_visibility(self, tab_idx: int) -> None:
+        is_first = tab_idx == 0
+        self.btn_customize_layout.setVisible(is_first)
+        self.btn_reset_layout.setVisible(is_first and self.btn_customize_layout.isChecked())
 
-    def update_state(self, snap: GuiSnapshot) -> None:
-        accent = SERIES_ACCENTS.get(snap.series, SERIES_ACCENTS["predator"])["accent"]
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self._root_layout.setContentsMargins(dt["page_mx"], dt["page_my"], dt["page_mx"], dt["page_my"])
+        self._root_layout.setSpacing(dt["page_gap"])
+        for card in (self.power_card, self.fan_card, self.oc_card, self.oc_empty_card):
+            card.apply_density(density)
+
+    def _apply_custom_fan_speeds(self) -> None:
+        speeds = {k: sld.value() for k, (sld, _, _, _) in self._fan_sliders.items()}
+        self._dirty_fans.clear()
+        self._on_fan_mode("custom", speeds)
+
+    def _handle_fan_mode(self, mode: str) -> None:
+        # Switching to custom via pill must NOT send 0% speeds — only switch mode!
+        # Users adjust sliders and click "Apply Fan Speeds" to write explicit percentages.
+        self._dirty_fans.clear()
+        self._on_fan_mode(mode, None)
+
+    def _on_fan_slider_moved(self, key: str, val: int, pct_lbl: QLabel) -> None:
+        self._dirty_fans.add(key)
+        pct_lbl.setText(f"{val}%")
+
+    def set_accent(self, accent: str) -> None:
+        self._accent = accent
+        for card in (self.power_card, self.fan_card, self.oc_card, self.oc_empty_card):
+            card.set_accent(accent)
+        for btn in self._power_buttons.values():
+            if isinstance(btn, ChamferedModeButton):
+                btn.set_accent(accent)
+        for btn in self.fan_buttons.values():
+            if isinstance(btn, HexPillButton):
+                btn.set_accent(accent)
+
+    def update_state(self, snap: GuiSnapshot, accent: Optional[str] = None) -> None:
+        eff_accent = accent or self._accent or SERIES_ACCENTS.get(snap.series, SERIES_ACCENTS["predator"])["accent"]
+        self.set_accent(eff_accent)
+
         modes = snap.available_power_modes or (list(POWER_MODES) if snap.driver_loaded else [])
         sig = tuple((m, snap.power_mode_labels.get(m, m).upper()) for m in modes)
         if sig != self._rendered_sig:
             for btn in self._power_buttons.values():
                 self.power_group.removeButton(btn)
+                btn.hide()
+                btn.setParent(None)
                 btn.deleteLater()
             self._power_buttons.clear()
-            while self.power_grid.count():
-                self.power_grid.takeAt(0)
+            _clear_layout_widgets(self.power_grid)
             for idx, (m, lbl) in enumerate(sig):
                 btn = ChamferedModeButton(lbl, is_turbo=(m == "turbo"))
+                btn.set_accent(eff_accent)
                 btn.clicked.connect(lambda checked, mode=m: self._on_power_mode(mode))
                 self.power_group.addButton(btn)
                 self._power_buttons[m] = btn
@@ -2685,73 +3570,69 @@ class PerformanceFansPage(QWidget):
 
         self.power_card.setVisible(bool(modes) or snap.driver_loaded)
         for m, btn in self._power_buttons.items():
+            if isinstance(btn, ChamferedModeButton):
+                btn.set_accent(eff_accent)
             btn.setEnabled(snap.writable)
             btn.setChecked(m == snap.power_mode)
 
-        # OC_GPU & Detected GPU table
+        # OC_GPU & Detected GPU table (signature-cached, ghost-free)
         has_oc = bool(snap.oc_gpu_offsets or snap.gpus or snap.oc_cpu_supported or snap.oc_pl_cpu_supported)
         if has_oc:
-            while self.oc_grid.count():
-                item = self.oc_grid.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-            row_idx = 0
+            oc_rows: List[Tuple[str, str]] = []
             for g in snap.gpus:
-                gl = QLabel(f"GPU ({g.get('card', 'drm')})")
-                gl.setObjectName("MutedText")
                 role_tag = "dGPU" if g.get("is_dgpu") else "iGPU"
-                gv = QLabel(
+                oc_rows.append((
+                    f"GPU ({g.get('card', 'drm')})",
                     f"{role_tag}  •  {g.get('vendor_id')}:{g.get('device_id')}  •  "
-                    f"status={g.get('runtime_status', 'unknown')}"
-                )
-                gv.setObjectName("MonoLabel")
-                self.oc_grid.addWidget(gl, row_idx, 0)
-                self.oc_grid.addWidget(gv, row_idx, 1)
-                row_idx += 1
+                    f"status={g.get('runtime_status', 'unknown')}",
+                ))
             for prof, (core, vram) in snap.oc_gpu_offsets.items():
-                pl = QLabel(f"OC [{prof.upper()}]")
-                pl.setObjectName("MutedText")
-                vl = QLabel(f"Core {core:+d} MHz   |   VRAM {vram:+d} MHz")
-                vl.setObjectName("MonoLabel")
-                self.oc_grid.addWidget(pl, row_idx, 0)
-                self.oc_grid.addWidget(vl, row_idx, 1)
-                row_idx += 1
+                oc_rows.append((f"OC [{prof.upper()}]", f"Core {core:+d} MHz   |   VRAM {vram:+d} MHz"))
             if snap.oc_cpu_supported or snap.oc_pl_cpu_supported:
-                cl = QLabel("CPU Tuning")
-                cl.setObjectName("MutedText")
-                cv = QLabel(f"CPU OC={snap.oc_cpu_supported}  |  Power Limit={snap.oc_pl_cpu_supported}")
-                cv.setObjectName("MonoLabel")
-                self.oc_grid.addWidget(cl, row_idx, 0)
-                self.oc_grid.addWidget(cv, row_idx, 1)
-            self.oc_grid.setColumnStretch(1, 1)
+                oc_rows.append(("CPU Tuning", f"CPU OC={snap.oc_cpu_supported}  |  Power Limit={snap.oc_pl_cpu_supported}"))
+            oc_sig = tuple(oc_rows)
+            if oc_sig != self._rendered_oc_sig:
+                _clear_layout_widgets(self.oc_grid)
+                for row_idx, (k, v) in enumerate(oc_rows):
+                    kl = QLabel(k)
+                    kl.setObjectName("MutedText")
+                    kl.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+                    kl.setMinimumWidth(104)
+                    vl = QLabel(v)
+                    vl.setObjectName("MonoLabel")
+                    vl.setWordWrap(True)
+                    self.oc_grid.addWidget(kl, row_idx, 0)
+                    self.oc_grid.addWidget(vl, row_idx, 1)
+                self.oc_grid.setColumnStretch(1, 1)
+                self._rendered_oc_sig = oc_sig
             self.oc_card.show()
             self.oc_empty_card.hide()
         else:
             self.oc_card.hide()
             self.oc_empty_card.show()
 
-        # Dynamic fans
+        # Dynamic fans (ghost-free rebuild)
         fan_keys = [f.key for f in snap.fans]
         if fan_keys != self._rendered_fans:
-            while self.sliders_grid.count():
-                item = self.sliders_grid.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+            _clear_layout_widgets(self.sliders_grid)
             self._fan_sliders.clear()
+            self._dirty_fans.clear()
+            self._last_fan_modes.clear()
             for row, fan in enumerate(snap.fans):
                 name_lbl = QLabel(fan.label)
                 sld = QSlider(Qt.Horizontal)
                 sld.setRange(0, 100)
-                sld.setValue(fan.pct if fan.pct is not None else 50)
+                init_pct = fan.pct if (fan.mode == "custom" and fan.pct is not None) else (fan.pct if (fan.pct is not None and fan.pct > 0) else 50)
+                sld.setValue(max(0, min(100, init_pct)))
                 pct_lbl = QLabel(f"{sld.value()}%")
                 pct_lbl.setObjectName("MonoLabel")
-                pct_lbl.setMinimumWidth(46)
+                pct_lbl.setMinimumWidth(48)
                 rpm_lbl = QLabel("-- RPM")
                 rpm_lbl.setObjectName("MonoLabel")
                 rpm_lbl.setMinimumWidth(86)
-                bar = AnimatedTelemetryBar(accent)
+                bar = AnimatedTelemetryBar(eff_accent)
                 bar.setFixedWidth(72)
-                sld.valueChanged.connect(lambda v, l=pct_lbl: l.setText(f"{v}%"))
+                sld.valueChanged.connect(lambda v, k=fan.key, l=pct_lbl: self._on_fan_slider_moved(k, v, l))
                 self.sliders_grid.addWidget(name_lbl, row, 0)
                 self.sliders_grid.addWidget(sld, row, 1)
                 self.sliders_grid.addWidget(pct_lbl, row, 2)
@@ -2764,77 +3645,1053 @@ class PerformanceFansPage(QWidget):
         self.lbl_no_fans.setVisible(not has_fans)
         for btn in self.fan_buttons.values():
             btn.setEnabled(has_fans and snap.writable)
-        self.btn_apply_fans.setEnabled(has_fans and snap.writable)
 
         modes_present = {f.mode for f in snap.fans if f.mode}
+        any_custom = ("custom" in modes_present)
         if len(modes_present) == 1:
             only = next(iter(modes_present))
-            if only in self.fan_buttons:
-                self.fan_buttons[only].setChecked(True)
+            self.fan_group.setExclusive(False)
+            for fm, btn in self.fan_buttons.items():
+                btn.setChecked(fm == only)
+            self.fan_group.setExclusive(True)
+        else:
+            self.fan_group.setExclusive(False)
+            for btn in self.fan_buttons.values():
+                btn.setChecked(False)
+            self.fan_group.setExclusive(True)
+
+        self.btn_apply_fans.setEnabled(has_fans and snap.writable and any_custom)
+        if not has_fans:
+            self.lbl_fan_hint.hide()
+        elif any_custom:
+            self.lbl_fan_hint.setText("Adjust sliders and click Apply Fan Speeds.")
+            self.lbl_fan_hint.show()
+        else:
+            mode_name = next(iter(modes_present)).upper() if len(modes_present) == 1 else "MIXED" if modes_present else "AUTOMATIC"
+            self.lbl_fan_hint.setText(f"Fans are managed by {mode_name} mode — click Custom to set speeds manually.")
+            self.lbl_fan_hint.show()
+
         for fan in snap.fans:
             if fan.key in self._fan_sliders:
-                sld, _, rpm_lbl, bar = self._fan_sliders[fan.key]
-                sld.setEnabled(snap.writable)
+                sld, pct_lbl, rpm_lbl, bar = self._fan_sliders[fan.key]
+                is_fan_custom = fan.mode == "custom"
+                prev_mode = self._last_fan_modes.get(fan.key)
+                if not is_fan_custom and prev_mode == "custom":
+                    self._dirty_fans.discard(fan.key)
+                self._last_fan_modes[fan.key] = fan.mode
+
+                sld.setEnabled(snap.writable and is_fan_custom)
+                # Sync slider from external custom speed changes unless user is actively dragging/dirty
+                if is_fan_custom and fan.pct is not None and not sld.isSliderDown() and fan.key not in self._dirty_fans:
+                    if sld.value() != fan.pct:
+                        sld.blockSignals(True)
+                        sld.setValue(max(0, min(100, int(fan.pct))))
+                        sld.blockSignals(False)
+                elif (not is_fan_custom) and prev_mode != fan.mode and sld.value() == 0:
+                    sld.blockSignals(True)
+                    sld.setValue(50)
+                    sld.blockSignals(False)
+
+                if is_fan_custom:
+                    pct_lbl.setText(f"{sld.value()}%")
+                elif fan.mode == "auto":
+                    pct_lbl.setText("Auto")
+                elif fan.mode in ("turbo", "max"):
+                    pct_lbl.setText("Max")
+                else:
+                    pct_lbl.setText("--")
                 rpm_lbl.setText(f"{fan.rpm} RPM" if fan.rpm is not None else "-- RPM")
-                bar.set_value(min(1.0, max(0.0, (fan.rpm or 0) / 6000.0)), accent)
+                bar.set_value(min(1.0, max(0.0, (fan.rpm or 0) / 6000.0)), eff_accent)
+
+
+# Exact Predator PHN16-71 physical keyboard layout (label, width_units, row_span, flags)
+# flags: "" normal | "rim" thick glowing border (WASD, Arrows, PS) | "space" bottom lightbar | "gap" spacer
+# Total width per row = 19.35 units (main deck 14.95 + gap 0.40 + numpad 4.00)
+# Row 0 is compact half-height (0.62x normal row height)
+_PREVIEW_ROW_WEIGHTS: Tuple[float, ...] = (0.62, 1.0, 1.0, 1.0, 1.0, 1.0)
+_PREVIEW_KEY_ROWS: List[List[Tuple[Optional[str], float, int, str]]] = [
+    # Row 0: 20 tight half-height keys (Esc, F1-F12, PrtSc, Del, Home, PgUp, PgDn, End, Power)
+    [
+        ("ESC", 1.0, 1, ""), ("F1", 0.96, 1, ""), ("F2", 0.96, 1, ""), ("F3", 0.96, 1, ""),
+        ("F4", 0.96, 1, ""), ("F5", 0.96, 1, ""), ("F6", 0.96, 1, ""), ("F7", 0.96, 1, ""),
+        ("F8", 0.96, 1, ""), ("F9", 0.96, 1, ""), ("F10", 0.96, 1, ""), ("F11", 0.96, 1, ""),
+        ("F12", 0.96, 1, ""), ("PRT", 0.98, 1, ""), ("DEL", 0.98, 1, ""),
+        (None, 0.38, 1, "gap"),
+        ("HOM", 0.80, 1, ""), ("PGU", 0.80, 1, ""), ("PGD", 0.80, 1, ""), ("END", 0.80, 1, ""), ("⏻", 0.80, 1, ""),
+    ],
+    # Row 1: Number row + BKSP + PS (PredatorSense key) + NUM / * -
+    [
+        ("`", 1.0, 1, ""), ("1", 1.0, 1, ""), ("2", 1.0, 1, ""), ("3", 1.0, 1, ""), ("4", 1.0, 1, ""),
+        ("5", 1.0, 1, ""), ("6", 1.0, 1, ""), ("7", 1.0, 1, ""), ("8", 1.0, 1, ""), ("9", 1.0, 1, ""),
+        ("0", 1.0, 1, ""), ("-", 1.0, 1, ""), ("=", 1.0, 1, ""), ("BKSP", 1.95, 1, ""),
+        (None, 0.40, 1, "gap"),
+        ("PS", 0.80, 1, "rim"), ("NUM", 0.80, 1, ""), ("/", 0.80, 1, ""), ("*", 0.80, 1, ""), ("-", 0.80, 1, ""),
+    ],
+    # Row 2: QWERTY + numpad 7 8 9 + tall '+' (spans Row 2 + Row 3)
+    [
+        ("TAB", 1.45, 1, ""), ("Q", 1.0, 1, ""), ("W", 1.0, 1, "rim"), ("E", 1.0, 1, ""), ("R", 1.0, 1, ""),
+        ("T", 1.0, 1, ""), ("Y", 1.0, 1, ""), ("U", 1.0, 1, ""), ("I", 1.0, 1, ""), ("O", 1.0, 1, ""),
+        ("P", 1.0, 1, ""), ("[", 1.0, 1, ""), ("]", 1.0, 1, ""), ("\\", 1.50, 1, ""),
+        (None, 0.40, 1, "gap"),
+        ("7", 1.0, 1, ""), ("8", 1.0, 1, ""), ("9", 1.0, 1, ""), ("+", 1.0, 2, ""),
+    ],
+    # Row 3: ASDF + numpad 4 5 6 (+ continues from Row 2)
+    [
+        ("CAPS", 1.75, 1, ""), ("A", 1.0, 1, "rim"), ("S", 1.0, 1, "rim"), ("D", 1.0, 1, "rim"), ("F", 1.0, 1, ""),
+        ("G", 1.0, 1, ""), ("H", 1.0, 1, ""), ("J", 1.0, 1, ""), ("K", 1.0, 1, ""), ("L", 1.0, 1, ""),
+        (";", 1.0, 1, ""), ("'", 1.0, 1, ""), ("ENTER", 2.20, 1, ""),
+        (None, 0.40, 1, "gap"),
+        ("4", 1.0, 1, ""), ("5", 1.0, 1, ""), ("6", 1.0, 1, ""), (None, 1.0, 1, "gap"),
+    ],
+    # Row 4: ZXCV + Up arrow + numpad 1 2 3 + tall 'ENT' (spans Row 4 + Row 5)
+    [
+        ("SHIFT", 2.25, 1, ""), ("Z", 1.0, 1, ""), ("X", 1.0, 1, ""), ("C", 1.0, 1, ""), ("V", 1.0, 1, ""),
+        ("B", 1.0, 1, ""), ("N", 1.0, 1, ""), ("M", 1.0, 1, ""), (",", 1.0, 1, ""), (".", 1.0, 1, ""),
+        ("/", 1.0, 1, ""), ("SHIFT", 1.70, 1, ""), ("▲", 1.0, 1, "rim"),
+        (None, 0.40, 1, "gap"),
+        ("1", 1.0, 1, ""), ("2", 1.0, 1, ""), ("3", 1.0, 1, ""), ("ENT", 1.0, 2, ""),
+    ],
+    # Row 5: Bottom row + Arrows (Left/Down/Right) + numpad 0 . (ENT continues from Row 4)
+    [
+        ("CTRL", 1.20, 1, ""), ("FN", 0.95, 1, ""), ("WIN", 0.95, 1, ""), ("ALT", 1.0, 1, ""),
+        ("SPACE", 4.90, 1, "space"), ("ALT", 0.95, 1, ""), ("☰", 0.95, 1, ""), ("CTRL", 1.05, 1, ""),
+        ("◄", 1.0, 1, "rim"), ("▼", 1.0, 1, "rim"), ("►", 1.0, 1, "rim"),
+        (None, 0.40, 1, "gap"),
+        ("0", 1.50, 1, ""), (".", 1.50, 1, ""), (None, 1.0, 1, "gap"),
+    ],
+]
+
+# Horizontal zone boundaries (fractions of total keyboard width)
+_ZONE_BOUNDS_4: Tuple[float, ...] = (0.0, 0.222, 0.495, 0.778, 1.0)
+_ZONE_BOUNDS_3: Tuple[float, ...] = (0.0, 0.33, 0.67, 1.0)
+_ZONE_NAMES: Tuple[str, ...] = ("ZONE 1", "ZONE 2", "ZONE 3", "ZONE 4")
+
+
+def _hsv_to_rgb_tuple(h: float, s: float = 1.0, v: float = 1.0) -> RGBTuple:
+    c = QColor.fromHsvF(h % 1.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, v)))
+    return (c.red(), c.green(), c.blue())
+
+
+def _scale_rgb(rgb: RGBTuple, factor: float) -> QColor:
+    f = max(0.0, min(1.0, factor))
+    return QColor(int(rgb[0] * f), int(rgb[1] * f), int(rgb[2] * f))
+
+
+class ZoneKeyboardPreviewWidget(QWidget):
+    """Interactive, live-animated laptop keyboard preview locked to ~3.05:1 proportions."""
+
+    def __init__(
+        self,
+        on_zone_clicked: Optional[Callable[[int], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._on_zone_clicked = on_zone_clicked
+        self._zone_count = 4
+        self._zone_colors: List[RGBTuple] = [(215, 254, 250)] * 4
+        self._disp_zones: List[List[float]] = [[215.0, 254.0, 250.0] for _ in range(4)]
+        self._effect_mode = "static"
+        self._effect_color: RGBTuple = (215, 254, 250)
+        self._disp_effect_color: List[float] = [215.0, 254.0, 250.0]
+        self._brightness = 100
+        self._disp_brightness = 100.0
+        self._speed = 5
+        self._direction = "rtl"
+        self._selected_zone: Optional[int] = 0
+        self._hovered_zone: Optional[int] = None
+        self._zone_interactive = True
+        self._phase = 0.0
+        self._last_tick = time.monotonic()
+        self._accent = QColor("#D7FEFA")
+        self._crossfading = False
+
+        # Deterministic starfield hashes for Twinkling preview
+        self._twinkle_seeds: Dict[Tuple[int, int], float] = {}
+        for r_i, row in enumerate(_PREVIEW_KEY_ROWS):
+            for c_i in range(len(row)):
+                h = ((r_i * 73 + c_i * 197 + 17) * 2654435761) & 0xFFFF
+                self._twinkle_seeds[(r_i, c_i)] = (h / 65535.0) * math.tau
+
+        # 60 FPS smooth animation & color crossfade timer
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._on_tick)
+
+        self.setMinimumHeight(290)
+        self.setMaximumHeight(360)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def _bounds(self) -> Tuple[float, ...]:
+        return _ZONE_BOUNDS_3 if self._zone_count == 3 else _ZONE_BOUNDS_4
+
+    def set_accent(self, hex_color: str) -> None:
+        self._accent = QColor(hex_color)
+        self.update()
+
+    def _snap_display_colors(self) -> None:
+        self._disp_zones = [[float(c[0]), float(c[1]), float(c[2])] for c in self._zone_colors]
+        self._disp_effect_color = [float(self._effect_color[0]), float(self._effect_color[1]), float(self._effect_color[2])]
+        self._disp_brightness = float(self._brightness)
+        self._crossfading = False
+
+    def _needs_crossfade(self) -> bool:
+        if abs(self._disp_brightness - self._brightness) > 0.4:
+            return True
+        for i in range(4):
+            for ch in range(3):
+                if abs(self._disp_zones[i][ch] - self._zone_colors[i][ch]) > 0.8:
+                    return True
+        for ch in range(3):
+            if abs(self._disp_effect_color[ch] - self._effect_color[ch]) > 0.8:
+                return True
+        return False
+
+    def set_state(
+        self,
+        *,
+        zone_count: int = 4,
+        zone_colors: Optional[Sequence[RGBTuple]] = None,
+        effect_mode: str = "static",
+        effect_color: Optional[RGBTuple] = None,
+        brightness: int = 100,
+        speed: int = 5,
+        direction: str = "rtl",
+        selected_zone: Optional[int] = 0,
+        zone_interactive: bool = True,
+    ) -> None:
+        self._zone_count = 3 if zone_count == 3 else 4
+        if zone_colors is not None:
+            self._zone_colors = [_clamp_rgb(z) for z in zone_colors[:4]]
+            while len(self._zone_colors) < 4:
+                self._zone_colors.append(self._zone_colors[-1] if self._zone_colors else (215, 254, 250))
+        self._effect_mode = effect_mode
+        if effect_color is not None:
+            self._effect_color = _clamp_rgb(effect_color)
+        self._brightness = max(0, min(100, int(brightness)))
+        self._speed = max(0, min(9, int(speed)))
+        self._direction = direction
+        self._selected_zone = selected_zone
+        self._zone_interactive = zone_interactive
+        self.setCursor(Qt.PointingHandCursor if zone_interactive else Qt.ArrowCursor)
+        if not _ANIMATIONS_ENABLED or not self.isVisible():
+            self._snap_display_colors()
+        else:
+            self._crossfading = self._needs_crossfade()
+        self._sync_timer()
+        self.update()
+
+    def _sync_timer(self) -> None:
+        anim_effect = self._effect_mode not in ("static", "off") and self._brightness > 0
+        should_run = _ANIMATIONS_ENABLED and self.isVisible() and (anim_effect or self._crossfading)
+        if should_run and not self._anim_timer.isActive():
+            self._last_tick = time.monotonic()
+            self._anim_timer.start()
+        elif not should_run and self._anim_timer.isActive():
+            self._anim_timer.stop()
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event: Any) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self._anim_timer.isActive():
+            self._anim_timer.stop()
+
+    def _on_tick(self) -> None:
+        now = time.monotonic()
+        dt = min(0.05, max(0.001, now - self._last_tick))
+        self._last_tick = now
+        rate = 0.28 + (self._speed / 9.0) * 1.45
+        self._phase += dt * rate
+        # Smooth ~220ms exponential crossfade for color/brightness changes
+        if self._crossfading:
+            alpha = 1.0 - math.exp(-dt * 14.0)
+            self._disp_brightness += (self._brightness - self._disp_brightness) * alpha
+            for i in range(4):
+                for ch in range(3):
+                    self._disp_zones[i][ch] += (self._zone_colors[i][ch] - self._disp_zones[i][ch]) * alpha
+            for ch in range(3):
+                self._disp_effect_color[ch] += (self._effect_color[ch] - self._disp_effect_color[ch]) * alpha
+            if not self._needs_crossfade():
+                self._snap_display_colors()
+                self._sync_timer()
+        self.update()
+
+    def _deck_rect(self) -> QRectF:
+        """Return a horizontally centered deck locked to realistic ~3.32:1 PHN16-71 proportions."""
+        avail_w = max(240.0, self.width() - 16.0)
+        avail_h = max(160.0, self.height() - 40.0)
+        target_ratio = 3.32
+        if avail_w / avail_h > target_ratio:
+            deck_h = avail_h
+            deck_w = deck_h * target_ratio
+        else:
+            deck_w = avail_w
+            deck_h = deck_w / target_ratio
+        left = (self.width() - deck_w) / 2.0
+        top = 4.0 + (avail_h - deck_h) / 2.0
+        return QRectF(left, top, deck_w, deck_h)
+
+    def _zone_at_x(self, x: float) -> Optional[int]:
+        deck = self._deck_rect().adjusted(12.0, 10.0, -12.0, -10.0)
+        if x < deck.left() or x > deck.right():
+            return None
+        frac = (x - deck.left()) / max(1.0, deck.width())
+        b = self._bounds()
+        for idx in range(self._zone_count):
+            if b[idx] <= frac <= b[idx + 1]:
+                return idx
+        return self._zone_count - 1
+
+    def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
+        if not self._zone_interactive:
+            if self._hovered_zone is not None:
+                self._hovered_zone = None
+                self.update()
+            return
+        z = self._zone_at_x(event.position().x())
+        if z != self._hovered_zone:
+            self._hovered_zone = z
+            self.update()
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        if self._hovered_zone is not None:
+            self._hovered_zone = None
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+        if self._zone_interactive and event.button() == Qt.LeftButton:
+            z = self._zone_at_x(event.position().x())
+            if z is not None and self._on_zone_clicked:
+                self._on_zone_clicked(z)
+        super().mousePressEvent(event)
+
+    def _key_color(self, norm_x: float, norm_y: float, row_i: int, col_i: int) -> QColor:
+        br = self._disp_brightness / 100.0
+        mode = self._effect_mode
+        if mode == "off" or br <= 0.001:
+            return QColor(0, 0, 0)
+
+        disp_eff: RGBTuple = (
+            round(self._disp_effect_color[0]),
+            round(self._disp_effect_color[1]),
+            round(self._disp_effect_color[2]),
+        )
+
+        if mode == "static":
+            b = self._bounds()
+            z_idx = self._zone_count - 1
+            for i in range(self._zone_count):
+                if b[i] <= norm_x <= b[i + 1]:
+                    z_idx = i
+                    break
+            zc = self._disp_zones[z_idx]
+            return _scale_rgb((round(zc[0]), round(zc[1]), round(zc[2])), br)
+
+        sign = 1.0 if self._direction == "rtl" else -1.0
+        if mode == "breathing":
+            pulse = 0.20 + 0.80 * (0.5 + 0.5 * math.sin(self._phase * math.pi * 1.4))
+            return _scale_rgb(disp_eff, br * pulse)
+
+        if mode == "neon":
+            return _scale_rgb(_hsv_to_rgb_tuple(self._phase * 0.35), br)
+
+        if mode == "wave":
+            hue = norm_x * 0.85 + self._phase * 0.55 * sign
+            return _scale_rgb(_hsv_to_rgb_tuple(hue), br)
+
+        if mode == "shifting":
+            pos = (self._phase * 0.75 * sign) % 1.0
+            dist = abs(((norm_x - pos + 0.5) % 1.0) - 0.5)
+            glow = max(0.08, math.exp(-(dist * dist) / 0.018))
+            return _scale_rgb(disp_eff, br * glow)
+
+        if mode == "zoom":
+            dx = (norm_x - 0.5) * 1.6
+            dy = (norm_y - 0.5)
+            dist = math.sqrt(dx * dx + dy * dy)
+            wave = 0.5 + 0.5 * math.sin(dist * 7.5 - self._phase * 5.0)
+            intensity = 0.14 + 0.86 * (wave ** 2)
+            return _scale_rgb(disp_eff, br * intensity)
+
+        if mode == "meteor":
+            head = (self._phase * 0.9 * sign) % 1.0
+            delta = (norm_x - head) * sign
+            if delta < 0:
+                delta += 1.0
+            # Head bright, long smooth trail behind it
+            tail = max(0.06, math.exp(-delta * 6.5))
+            return _scale_rgb(disp_eff, br * tail)
+
+        if mode == "twinkling":
+            seed = self._twinkle_seeds.get((row_i, col_i), 0.0)
+            s = 0.5 + 0.5 * math.sin(self._phase * 3.1 + seed)
+            intensity = 0.15 + 0.85 * (s ** 4)
+            return _scale_rgb(disp_eff, br * intensity)
+
+        return _scale_rgb(disp_eff, br)
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        deck = self._deck_rect()
+        surf = _get_surface()
+        # Clean rounded matte chassis frame centered at ~3.05:1 aspect ratio
+        painter.setBrush(QBrush(QColor(surf["canvas"])))
+        painter.setPen(QPen(QColor(surf["border_strong"]), 1.1))
+        painter.drawRoundedRect(deck, 14.0, 14.0)
+
+        inner = deck.adjusted(12.0, 10.0, -12.0, -10.0)
+        b = self._bounds()
+
+        # Recessed keyboard well
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#0C0E0E"))
+        painter.drawRoundedRect(inner.adjusted(-4, -3, 4, 3), 10.0, 10.0)
+
+        # Draw soft ambient underglow per zone behind keycaps
+        if self._effect_mode != "off" and self._brightness > 0:
+            for z_idx in range(self._zone_count):
+                zx1 = inner.left() + inner.width() * b[z_idx]
+                zx2 = inner.left() + inner.width() * b[z_idx + 1]
+                z_col = self._key_color((b[z_idx] + b[z_idx + 1]) * 0.5, 0.5, 2, z_idx * 4)
+                z_col.setAlpha(int(42 * (self._brightness / 100.0)))
+                z_grad = QRadialGradient(QPointF((zx1 + zx2) * 0.5, inner.center().y()), (zx2 - zx1) * 0.85)
+                z_grad.setColorAt(0.0, z_col)
+                z_grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+                painter.fillRect(QRectF(zx1, inner.top(), zx2 - zx1, inner.height()), QBrush(z_grad))
+
+        # Subtle zone selection/hover wash BEHIND keycaps so staggered legends are never bisected
+        if self._effect_mode == "static" and self._zone_interactive:
+            for z_idx in range(self._zone_count):
+                zx1 = inner.left() + inner.width() * b[z_idx]
+                zx2 = inner.left() + inner.width() * b[z_idx + 1]
+                z_rect = QRectF(zx1 + 1.0, inner.top() - 3.0, (zx2 - zx1) - 2.0, inner.height() + 6.0)
+                is_sel = (self._selected_zone == z_idx)
+                is_hov = (self._hovered_zone == z_idx)
+                if is_sel:
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 26))
+                    painter.drawRoundedRect(z_rect, 5.0, 5.0)
+                    painter.setPen(QPen(self._accent, 2.0))
+                    painter.drawLine(int(z_rect.left() + 4), int(z_rect.top()), int(z_rect.right() - 4), int(z_rect.top()))
+                    painter.drawLine(int(z_rect.left() + 4), int(z_rect.bottom()), int(z_rect.right() - 4), int(z_rect.bottom()))
+                elif is_hov:
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(255, 255, 255, 12))
+                    painter.drawRoundedRect(z_rect, 5.0, 5.0)
+
+        # Draw exact PHN16-71 keycaps with half-height F-row, 2-row tall +/ENT, and glowing rim keys
+        n_rows = len(_PREVIEW_KEY_ROWS)
+        gap = max(3.6, min(5.0, inner.width() / 200.0))
+        total_wt = sum(_PREVIEW_ROW_WEIGHTS)
+        usable_h = inner.height() - gap * (n_rows - 1)
+        row_hs = [usable_h * (wt / total_wt) for wt in _PREVIEW_ROW_WEIGHTS]
+        row_ys: List[float] = []
+        acc_y = inner.top()
+        for rh in row_hs:
+            row_ys.append(acc_y)
+            acc_y += rh + gap
+
+        key_font = QFont(self.font())
+        key_font.setBold(True)
+        key_font.setPointSizeF(max(6.8, min(9.5, row_hs[1] * 0.24)))
+        fn_font = QFont(key_font)
+        fn_font.setPointSizeF(max(6.0, key_font.pointSizeF() - 1.1))
+
+        for r_idx, row in enumerate(_PREVIEW_KEY_ROWS):
+            total_u = sum(u for _, u, _, _ in row)
+            unit_w = (inner.width() - gap * (len(row) - 1)) / total_u
+            cur_x = inner.left()
+            y = row_ys[r_idx]
+            norm_y = (r_idx + 0.5) / n_rows
+            painter.setFont(fn_font if r_idx == 0 else key_font)
+
+            for c_idx, (label, u, row_span, flags) in enumerate(row):
+                kw = unit_w * u
+                if not label or flags == "gap":
+                    cur_x += kw + gap
+                    continue
+                if row_span > 1 and r_idx + row_span - 1 < n_rows:
+                    kh = (row_ys[r_idx + row_span - 1] + row_hs[r_idx + row_span - 1]) - y
+                else:
+                    kh = row_hs[r_idx]
+                rect = QRectF(cur_x, y, kw, kh)
+                norm_x = max(0.0, min(1.0, (rect.center().x() - inner.left()) / max(1.0, inner.width())))
+                led_col = self._key_color(norm_x, norm_y, r_idx, c_idx)
+                has_light = (led_col.red() + led_col.green() + led_col.blue()) > 6
+                is_rim = flags == "rim"
+
+                # Outer underglow bleed ring
+                if has_light:
+                    glow = QColor(led_col)
+                    glow.setAlpha(155 if is_rim else 95)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(glow)
+                    painter.drawRoundedRect(rect.adjusted(-1.2, -1.2, 1.2, 1.3), 5.0, 5.0)
+
+                # Matte dark keycap body
+                cap_fill = QColor(30, 33, 33) if is_rim else QColor(25, 28, 28)
+                painter.setBrush(cap_fill)
+                if has_light:
+                    edge = QColor(led_col)
+                    edge.setAlpha(255 if is_rim else 205)
+                    painter.setPen(QPen(edge, 2.0 if is_rim else 1.0))
+                else:
+                    painter.setPen(QPen(QColor("#484E4E" if is_rim else "#2E3232"), 1.6 if is_rim else 0.9))
+                painter.drawRoundedRect(rect, 4.5, 4.5)
+
+                # Subtle bottom lightbar line inside the Spacebar (matching real PHN16-71)
+                if flags == "space":
+                    sb_w = max(24.0, rect.width() * 0.36)
+                    sb_rect = QRectF(rect.center().x() - sb_w / 2.0, rect.bottom() - 4.2, sb_w, 2.0)
+                    painter.setPen(Qt.NoPen)
+                    sb_col = QColor(led_col) if has_light else QColor("#4A5050")
+                    painter.setBrush(sb_col)
+                    painter.drawRoundedRect(sb_rect, 1.0, 1.0)
+
+                # Keycap legend
+                if has_light:
+                    txt_col = QColor(
+                        min(255, int(led_col.red() * 0.65 + (115 if is_rim else 90))),
+                        min(255, int(led_col.green() * 0.65 + (115 if is_rim else 90))),
+                        min(255, int(led_col.blue() * 0.65 + (115 if is_rim else 90))),
+                    )
+                else:
+                    txt_col = QColor("#6E7777" if is_rim else "#4D5555")
+                painter.setPen(txt_col)
+                show_txt = label if (kw >= 24 or len(label) <= 3 or flags == "rim") else label[:3]
+                painter.drawText(rect, Qt.AlignCenter, show_txt)
+
+                cur_x += kw + gap
+
+        # Zone pill footer strip (aligned precisely with centered deck width!)
+        lbl_font = QFont(self.font())
+        lbl_font.setBold(True)
+        lbl_font.setPointSizeF(7.5)
+        lbl_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.5)
+        painter.setFont(lbl_font)
+        label_y = deck.bottom() + 8.0
+        label_h = 22.0
+
+        if self._effect_mode == "off":
+            off_rect = QRectF(inner.left(), label_y, inner.width(), label_h)
+            painter.setPen(QColor(_TEXT_MUTED))
+            painter.drawText(off_rect, Qt.AlignCenter, "LIGHTS OFF — SELECT AN EFFECT ABOVE TO TURN ON")
+        elif self._effect_mode == "static":
+            fm = QFontMetrics(lbl_font)
+            for z_idx in range(self._zone_count):
+                zx1 = inner.left() + inner.width() * b[z_idx] + 3.0
+                zx2 = inner.left() + inner.width() * b[z_idx + 1] - 3.0
+                zr = QRectF(zx1, label_y, zx2 - zx1, label_h)
+                is_sel = self._zone_interactive and (self._selected_zone == z_idx)
+                zc = self._disp_zones[z_idx]
+                dot_col = QColor(round(zc[0]), round(zc[1]), round(zc[2]))
+                pill_bg = QColor(surf["tile_hover"] if is_sel else surf["tile"])
+                painter.setPen(QPen(self._accent if is_sel else QColor(surf["border"]), 1.4 if is_sel else 1.0))
+                painter.setBrush(pill_bg)
+                painter.drawRoundedRect(zr, 10.0, 10.0)
+                # Font-metrics-centered color indicator dot + label
+                z_label = _ZONE_NAMES[z_idx]
+                tw = fm.horizontalAdvance(z_label)
+                dot_d = 8.0
+                gap = 5.0
+                total_w = dot_d + gap + tw
+                cx = zr.center().x() - total_w / 2.0
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(dot_col)
+                painter.drawEllipse(QRectF(cx, zr.center().y() - dot_d / 2.0, dot_d, dot_d))
+                painter.setPen(QColor("#FFFFFF" if is_sel else _TEXT_MUTED))
+                painter.drawText(QRectF(cx + dot_d + gap, zr.top(), tw + 6.0, zr.height()), Qt.AlignVCenter | Qt.AlignLeft, z_label)
+        else:
+            meta = EFFECT_METADATA.get(self._effect_mode, {})
+            status_txt = f"LIVE PREVIEW: {meta.get('title', self._effect_mode).upper()}"
+            if meta.get("uses_direction"):
+                status_txt += "  •  ← RIGHT TO LEFT" if self._direction == "rtl" else "  •  → LEFT TO RIGHT"
+            status_txt += f"  •  BRIGHTNESS {self._brightness}%"
+            sr = QRectF(inner.left(), label_y, inner.width(), label_h)
+            painter.setPen(QColor("#94A3B8"))
+            painter.drawText(sr, Qt.AlignCenter, status_txt)
+
+        painter.end()
+
+
+class LightbarPreviewWidget(QWidget):
+    """Animated preview bar for EC/USB chassis lightbars."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._mode = "static"
+        self._left: RGBTuple = (0, 200, 255)
+        self._right: RGBTuple = (0, 200, 255)
+        self._brightness = 100
+        self._speed = 5
+        self._direction = "rtl"
+        self._phase = 0.0
+        self._last = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self.setFixedHeight(48)
+
+    def set_state(
+        self,
+        mode: str,
+        left: RGBTuple,
+        right: RGBTuple,
+        brightness: int,
+        speed: int,
+        direction: str,
+    ) -> None:
+        self._mode = mode
+        self._left = _clamp_rgb(left)
+        self._right = _clamp_rgb(right)
+        self._brightness = max(0, min(100, brightness))
+        self._speed = max(0, min(9, speed))
+        self._direction = direction
+        should_run = _ANIMATIONS_ENABLED and self.isVisible() and mode not in ("static", "off") and brightness > 0
+        if should_run and not self._timer.isActive():
+            self._last = time.monotonic()
+            self._timer.start()
+        elif not should_run and self._timer.isActive():
+            self._timer.stop()
+        self.update()
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        dt = min(0.1, max(0.001, now - self._last))
+        self._last = now
+        self._phase += dt * (0.3 + self._speed / 9.0 * 1.4)
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        surf = _get_surface()
+        outer = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        p.setBrush(QColor(surf["card"]))
+        p.setPen(QPen(QColor(surf["border"]), 1.0))
+        p.drawRoundedRect(outer, 7.0, 7.0)
+
+        bar = outer.adjusted(18.0, 14.0, -18.0, -14.0)
+        br = self._brightness / 100.0
+        sign = 1.0 if self._direction == "rtl" else -1.0
+        if self._mode == "off" or br <= 0.01:
+            p.setBrush(QColor(surf["track"]))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "wave":
+            grad = QLinearGradient(bar.topLeft(), bar.topRight())
+            for step in range(7):
+                t = step / 6.0
+                grad.setColorAt(t, _scale_rgb(_hsv_to_rgb_tuple(t * 0.85 + self._phase * 0.55 * sign), br))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "neon":
+            col = _scale_rgb(_hsv_to_rgb_tuple(self._phase * 0.35), br)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "breathing":
+            pulse = 0.2 + 0.8 * (0.5 + 0.5 * math.sin(self._phase * math.pi * 1.4))
+            grad = QLinearGradient(bar.topLeft(), bar.topRight())
+            grad.setColorAt(0.0, _scale_rgb(self._left, br * pulse))
+            grad.setColorAt(1.0, _scale_rgb(self._right, br * pulse))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "shifting":
+            pos = (self._phase * 0.75 * sign) % 1.0
+            grad = QLinearGradient(bar.topLeft(), bar.topRight())
+            for step in range(13):
+                t = step / 12.0
+                dist = abs(((t - pos + 0.5) % 1.0) - 0.5)
+                glow = max(0.08, math.exp(-(dist * dist) / 0.02))
+                grad.setColorAt(t, _scale_rgb(self._left, br * glow))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "zoom":
+            grad = QLinearGradient(bar.topLeft(), bar.topRight())
+            for step in range(13):
+                t = step / 12.0
+                dist = abs(t - 0.5) * 2.0
+                wave = 0.5 + 0.5 * math.sin(dist * 6.0 - self._phase * 5.0)
+                glow = 0.14 + 0.86 * (wave ** 2)
+                grad.setColorAt(t, _scale_rgb(self._left, br * glow))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "meteor":
+            head = (self._phase * 0.9 * sign) % 1.0
+            grad = QLinearGradient(bar.topLeft(), bar.topRight())
+            for step in range(13):
+                t = step / 12.0
+                delta = (t - head) * sign
+                if delta < 0:
+                    delta += 1.0
+                tail = max(0.06, math.exp(-delta * 6.5))
+                grad.setColorAt(t, _scale_rgb(self._left, br * tail))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        elif self._mode == "twinkling":
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(surf["track"]))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+            segs = 14
+            seg_w = bar.width() / segs
+            for i in range(segs):
+                seed = ((i * 197 + 17) * 2654435761) & 0xFFFF
+                s = 0.5 + 0.5 * math.sin(self._phase * 3.1 + (seed / 65535.0) * math.tau)
+                glow = 0.12 + 0.88 * (s ** 4)
+                p.setBrush(_scale_rgb(self._left, br * glow))
+                p.drawRoundedRect(QRectF(bar.left() + i * seg_w + 1.0, bar.top(), max(2.0, seg_w - 2.0), bar.height()), 3.0, 3.0)
+        else:
+            grad = QLinearGradient(bar.topLeft(), bar.topRight())
+            grad.setColorAt(0.0, _scale_rgb(self._left, br))
+            grad.setColorAt(1.0, _scale_rgb(self._right, br))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(bar, 6.0, 6.0)
+        p.end()
+
+
+class EffectTileButton(QPushButton):
+    """Matte rounded lighting effect tile with smooth hover/selection transitions."""
+
+    def __init__(self, effect_id: str, title: str, subtitle: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.effect_id = effect_id
+        self.title = title
+        self.subtitle = subtitle
+        self._accent = QColor("#D7FEFA")
+        self._hover_t = 0.0
+        self._check_t = 1.0 if self.isChecked() else 0.0
+        self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim = QPropertyAnimation(self, b"checkT", self)
+        self._check_anim.setDuration(180)
+        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(lambda ch: self._anim_float(self._check_anim, self._check_t, 1.0 if ch else 0.0))
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(46)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def _get_hover_t(self) -> float:
+        return self._hover_t
+
+    def _set_hover_t(self, val: float) -> None:
+        self._hover_t = max(0.0, min(1.0, val))
+        self.update()
+
+    hoverT = Property(float, _get_hover_t, _set_hover_t)  # type: ignore[arg-type]
+
+    def _get_check_t(self) -> float:
+        return self._check_t
+
+    def _set_check_t(self, val: float) -> None:
+        self._check_t = max(0.0, min(1.0, val))
+        self.update()
+
+    checkT = Property(float, _get_check_t, _set_check_t)  # type: ignore[arg-type]
+
+    def _anim_float(self, anim: QPropertyAnimation, cur: float, target: float) -> None:
+        anim.stop()
+        if not _ANIMATIONS_ENABLED:
+            if anim is self._hover_anim:
+                self._hover_t = target
+            else:
+                self._check_t = target
+            self.update()
+            return
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.start()
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        super().setChecked(checked)
+        if self.signalsBlocked() or not _ANIMATIONS_ENABLED:
+            self._check_anim.stop()
+            self._check_t = 1.0 if checked else 0.0
+            self.update()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        t_font = QFont(self.font())
+        t_font.setBold(True)
+        t_font.setPointSizeF(8.75)
+        s_font = QFont(self.font())
+        s_font.setPointSizeF(7.75)
+        h = QFontMetrics(t_font).height() + QFontMetrics(s_font).height() + 12
+        w = max(124, max(QFontMetrics(t_font).horizontalAdvance(self.title), QFontMetrics(s_font).horizontalAdvance(self.subtitle)) + 54)
+        return QSize(w, max(46, h))
+
+    def set_accent(self, hex_color: str) -> None:
+        self._accent = QColor(hex_color)
+        self.update()
+
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
+        self._anim_float(self._hover_anim, self._hover_t, 1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        self._anim_float(self._hover_anim, self._hover_t, 0.0)
+        super().leaveEvent(event)
+
+    def _draw_glyph(self, p: QPainter, cx: float, cy: float, col: QColor) -> None:
+        eid = self.effect_id
+        if eid == "static":
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, cy), 6.0, 6.0)
+        elif eid == "breathing":
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 110), 1.6))
+            p.drawEllipse(QPointF(cx, cy), 9.0, 9.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, cy), 4.5, 4.5)
+        elif eid in ("wave", "neon"):
+            grad = QLinearGradient(cx - 10, cy, cx + 10, cy)
+            grad.setColorAt(0.0, QColor("#00C8FF"))
+            grad.setColorAt(0.35, QColor("#10B981"))
+            grad.setColorAt(0.7, QColor("#F59E0B"))
+            grad.setColorAt(1.0, QColor("#EC4899"))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(cx - 10, cy - 4.5, 20, 9), 4.5, 4.5)
+        elif eid == "shifting":
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(col.red(), col.green(), col.blue(), 80))
+            p.drawRoundedRect(QRectF(cx - 10, cy - 3.5, 20, 7), 3.5, 3.5)
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(cx - 3, cy - 4.5, 8, 9), 3.5, 3.5)
+        elif eid == "zoom":
+            p.setBrush(Qt.NoBrush)
+            for rad, alpha in ((9.5, 80), (6.0, 150), (2.5, 255)):
+                p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), alpha), 1.6))
+                p.drawEllipse(QPointF(cx, cy), rad, rad)
+        elif eid == "meteor":
+            grad = QLinearGradient(cx - 10, cy + 4, cx + 10, cy - 4)
+            grad.setColorAt(0.0, QColor(col.red(), col.green(), col.blue(), 15))
+            grad.setColorAt(1.0, col)
+            p.setPen(QPen(QBrush(grad), 3.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(cx - 9, cy + 4), QPointF(cx + 8, cy - 4))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(QPointF(cx + 8, cy - 4), 2.5, 2.5)
+        elif eid == "twinkling":
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            for ox, oy, rad in ((-6, -4, 2.3), (5, -5, 1.8), (1, 2, 3.0), (7, 5, 1.6), (-5, 5, 1.5)):
+                p.drawEllipse(QPointF(cx + ox, cy + oy), rad, rad)
+        elif eid == "off":
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#64748B"), 1.8))
+            p.drawArc(QRectF(cx - 7, cy - 7, 14, 14), 125 * 16, 290 * 16)
+            p.drawLine(QPointF(cx, cy - 9), QPointF(cx, cy - 1))
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, cy), 5.5, 5.5)
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        surf = _get_surface()
+
+        base_fill = _lerp_color(QColor(surf["tile"]), QColor(surf["tile_hover"]), self._hover_t)
+        checked_fill = QColor(_hex_to_tint(self._accent.name(), surf["card"]))
+        fill = _lerp_color(base_fill, checked_fill, self._check_t)
+        base_border = _lerp_color(QColor(surf["border"]), QColor(surf["border_strong"]), self._hover_t)
+        border = _lerp_color(base_border, self._accent, self._check_t)
+
+        p.setBrush(fill)
+        p.setPen(QPen(border, 1.0 + 0.5 * self._check_t))
+        p.drawRoundedRect(r, 14.0, 14.0)
+
+        glyph_col = _lerp_color(QColor(_TEXT_SECONDARY), self._accent, self._check_t)
+        self._draw_glyph(p, r.left() + 22.0, r.center().y(), glyph_col)
+
+        t_font = QFont(self.font())
+        t_font.setBold(True)
+        t_font.setPointSizeF(8.75)
+        t_fm = QFontMetrics(t_font)
+        s_font = QFont(self.font())
+        s_font.setPointSizeF(7.75)
+        s_fm = QFontMetrics(s_font)
+
+        total_h = t_fm.height() + s_fm.height() + 1
+        top_y = r.center().y() - total_h / 2.0
+
+        p.setFont(t_font)
+        p.setPen(_lerp_color(QColor(_TEXT_PRIMARY), QColor("#FFFFFF"), self._check_t))
+        p.drawText(QRectF(r.left() + 42.0, top_y, r.width() - 48.0, t_fm.height()), Qt.AlignVCenter | Qt.AlignLeft, self.title)
+
+        p.setFont(s_font)
+        sub_col = _lerp_color(QColor(_TEXT_MUTED), QColor(_hex_to_highlight(self._accent.name())), self._check_t)
+        p.setPen(sub_col)
+        p.drawText(QRectF(r.left() + 42.0, top_y + t_fm.height() + 1, r.width() - 48.0, s_fm.height()), Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
+        p.end()
+
+
+class ColorSwatchDot(QPushButton):
+    """Crisp circular RGB color chip with smooth animated selection ring."""
+
+    def __init__(self, name: str, rgb: RGBTuple, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.swatch_name = name
+        self.rgb = rgb
+        self._selected = False
+        self._ring_t = 0.0
+        self._ring_anim = QPropertyAnimation(self, b"ringT", self)
+        self._ring_anim.setDuration(150)
+        self._ring_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hovered = False
+        self.setFixedSize(32, 32)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(f"{name}  (#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X})")
+
+    def _get_ring_t(self) -> float:
+        return self._ring_t
+
+    def _set_ring_t(self, val: float) -> None:
+        self._ring_t = max(0.0, min(1.0, val))
+        self.update()
+
+    ringT = Property(float, _get_ring_t, _set_ring_t)  # type: ignore[arg-type]
+
+    def _anim_ring(self) -> None:
+        target = 1.0 if self._selected else (0.55 if self._hovered else 0.0)
+        self._ring_anim.stop()
+        if not _ANIMATIONS_ENABLED:
+            self._ring_t = target
+            self.update()
+            return
+        self._ring_anim.setStartValue(self._ring_t)
+        self._ring_anim.setEndValue(target)
+        self._ring_anim.start()
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self._anim_ring()
+
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = True
+        self._anim_ring()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        self._hovered = False
+        self._anim_ring()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        outer = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        if self._ring_t > 0.02:
+            ring_col = QColor(255, 255, 255, round(240 * self._ring_t))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(ring_col, 1.8))
+            p.drawEllipse(outer)
+        inset = 3.5 + (1.0 - self._ring_t) * 0.8
+        inner = outer.adjusted(inset, inset, -inset, -inset)
+        r, g, b = self.rgb
+        p.setBrush(QColor(r, g, b))
+        p.setPen(QPen(QColor(255, 255, 255, 45), 0.8))
+        p.drawEllipse(inner)
+        p.end()
 
 
 class LightingPage(QWidget):
-    """Lighting page adapting to Per-Key RGB, 4/3-Zone RGB, Mono LED, and Lightbar."""
+    """Intuitive Lighting Studio adapting to Per-Key RGB, 4/3-Zone RGB, Mono LED, and Lightbar."""
 
     def __init__(self, adapter: GuiBackendAdapter, on_error: Callable[[Exception], None], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.adapter = adapter
         self._on_error = on_error
-        self.zone_colors: List[RGBTuple] = [(14, 165, 233)] * 4
-        self.perkey_paint_color: RGBTuple = (14, 165, 233)
-        self.lightbar_color: RGBTuple = (14, 165, 233)
-        self.lightbar_zones: List[RGBTuple] = [(14, 165, 233), (168, 85, 247)]
+        self._accent = SERIES_ACCENTS["predator"]["accent"]
+        self.zone_colors: List[RGBTuple] = [(215, 254, 250)] * 4
+        self._effect_color: RGBTuple = (215, 254, 250)
+        self._selected_zone: int = 0
+        self._zone_mode_custom: bool = False  # False = Whole Keyboard, True = By Zone
+        self.perkey_paint_color: RGBTuple = (215, 254, 250)
+        self.lightbar_color: RGBTuple = (215, 254, 250)
+        self.lightbar_zones: List[RGBTuple] = [(0, 200, 255), (168, 85, 247)]
         self._leds_path: Optional[str] = None
         self._snap: Optional[GuiSnapshot] = None
+        self._hw_synced: bool = False
+        self._user_dirty: bool = False
         self._rendered_effects_sig: Tuple[str, ...] = ()
         self._rendered_lb_effects_sig: Tuple[str, ...] = ()
+        self._effect_tiles: Dict[str, EffectTileButton] = {}
+        self._swatch_dots: List[ColorSwatchDot] = []
+        self._lb_swatch_dots: List[ColorSwatchDot] = []
+        self._led_quick_btns: List[QPushButton] = []
+        self._auto_apply_timer = QTimer(self)
+        self._auto_apply_timer.setSingleShot(True)
+        self._auto_apply_timer.setInterval(180)
+        self._auto_apply_timer.timeout.connect(lambda: self._apply_rgb(show_feedback=False))
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(16)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(20, 14, 20, 14)
+        self._root_layout.setSpacing(10)
 
-        hdr = QVBoxLayout()
-        hdr.setSpacing(2)
+        # Clean single-row header with compact hardware badge
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        hdr_txt = QVBoxLayout()
+        hdr_txt.setSpacing(2)
         title = QLabel("Lighting")
         title.setObjectName("PageTitle")
-        sub = QLabel("Customize keyboard zones, per-key colors, and chassis lightbar.")
-        sub.setObjectName("MutedText")
-        hdr.addWidget(title)
-        hdr.addWidget(sub)
-        root.addLayout(hdr)
+        self.lbl_lighting_sub = QLabel("Pick an effect, choose your colors, and see it live before applying.")
+        self.lbl_lighting_sub.setObjectName("MutedText")
+        self.lbl_lighting_sub.setWordWrap(True)
+        hdr_txt.addWidget(title)
+        hdr_txt.addWidget(self.lbl_lighting_sub)
+        hdr.addLayout(hdr_txt, 1)
 
-        # Hardware inventory card
-        self.dev_card = SectionCard("Keyboard & Lightbar")
-        self.lbl_devices = QLabel("Checking lighting hardware...")
-        self.lbl_devices.setObjectName("MonoLabel")
-        self.lbl_devices.setWordWrap(True)
-        self.dev_card.vbox.addWidget(self.lbl_devices)
-        root.addWidget(self.dev_card)
+        self.lbl_hw_badge = QLabel("DETECTING")
+        self.lbl_hw_badge.setObjectName("StatusPill")
+        self.lbl_hw_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        hdr.addWidget(self.lbl_hw_badge)
+        self._root_layout.addLayout(hdr)
+
+        # Kept for backwards compatibility (hidden; header pill replaces verbose card)
+        self.dev_card = SectionCard()
+        self.lbl_devices = QLabel("")
+        self.dev_card.hide()
 
         self.lighting_tabs = QTabWidget()
         _wire_tab_fade(self.lighting_tabs)
-        root.addWidget(self.lighting_tabs, 1)
+        self._root_layout.addWidget(self.lighting_tabs, 1)
 
+        # ── Tab 0: Effects & Zones Studio ──
         self.tab_effects = QWidget()
         tab_eff_lay = QVBoxLayout(self.tab_effects)
-        tab_eff_lay.setContentsMargins(6, 10, 6, 6)
-        tab_eff_lay.setSpacing(12)
+        tab_eff_lay.setContentsMargins(0, 2, 0, 0)
+        tab_eff_lay.setSpacing(8)
 
-        # Kernel Mono Backlight brightness
+        # Mono-only keyboard backlight brightness card (hidden when RGB lighting is present)
         self.kbd_led_card = SectionCard("Keyboard Backlight Brightness")
         led_row = QHBoxLayout()
+        led_row.setSpacing(10)
         self.sld_led_bright = QSlider(Qt.Horizontal)
         self.sld_led_bright.setRange(0, 100)
         self.lbl_led_bright = QLabel("--")
         self.lbl_led_bright.setObjectName("MonoLabel")
-        self.lbl_led_bright.setMinimumWidth(64)
-        self.sld_led_bright.valueChanged.connect(lambda v: self.lbl_led_bright.setText(f"{v}"))
+        self.lbl_led_bright.setMinimumWidth(68)
+        self.sld_led_bright.valueChanged.connect(self._on_led_slider_changed)
         self.btn_apply_led = QPushButton("Set Brightness")
         self.btn_apply_led.setObjectName("PrimaryBtn")
         self.btn_apply_led.clicked.connect(self._apply_kbd_led)
@@ -2844,39 +4701,154 @@ class LightingPage(QWidget):
         self.kbd_led_card.vbox.addLayout(led_row)
 
         led_quick = QHBoxLayout()
+        led_quick.setSpacing(6)
         for pct_q in (0, 25, 50, 75, 100):
             qb = QPushButton("Off" if pct_q == 0 else f"{pct_q}%")
             qb.clicked.connect(lambda _c=False, p=pct_q: self._apply_kbd_led_pct(p))
+            self._led_quick_btns.append(qb)
             led_quick.addWidget(qb)
         led_quick.addStretch()
         self.kbd_led_card.vbox.addLayout(led_quick)
         self.kbd_led_card.hide()
         tab_eff_lay.addWidget(self.kbd_led_card)
 
-        # Keyboard RGB Controller Card (4-zone / 3-zone / USB effects)
-        self.rgb_card = SectionCard("Keyboard RGB Effects & Zones")
-        top_row = QHBoxLayout()
-        top_row.setSpacing(10)
-        top_row.addWidget(QLabel("Effect:"))
-        self.cmb_mode = QComboBox()
-        for m in RGB_MODES:
-            self.cmb_mode.addItem(m.replace("_", " ").title(), m)
-        self.cmb_mode.currentIndexChanged.connect(self._sync_rgb_ui_state)
-        top_row.addWidget(self.cmb_mode)
+        # Empty-state card shown when no RGB, mono LED, per-key, or lightbar controller exists
+        self.no_lighting_card = SectionCard("Lighting Not Available")
+        self.lbl_no_lighting = QLabel(
+            "No keyboard lighting controller was detected on this laptop. "
+            "If your model includes a backlit keyboard, ensure the predator_sense driver is loaded "
+            "and check Diagnostics for USB HID permissions."
+        )
+        self.lbl_no_lighting.setObjectName("MutedText")
+        self.lbl_no_lighting.setWordWrap(True)
+        self.no_lighting_card.vbox.addWidget(self.lbl_no_lighting)
+        self.no_lighting_card.hide()
+        tab_eff_lay.addWidget(self.no_lighting_card)
 
-        top_row.addWidget(QLabel("Direction:"))
+        # Hero Live Keyboard Preview Card (visible for 4-zone / 3-zone)
+        self.preview_card = SectionCard(object_name="HeroCard")
+        self.preview_card.vbox.setContentsMargins(12, 9, 12, 9)
+        self.preview_card.vbox.setSpacing(6)
+
+        prev_hdr = QHBoxLayout()
+        prev_hdr.setSpacing(8)
+        prev_title = QLabel("LIVE KEYBOARD PREVIEW")
+        prev_title.setObjectName("SectionTitle")
+        prev_hdr.addWidget(prev_title)
+
+        self.lbl_preview_hint = QLabel("Click a zone below to edit its color")
+        self.lbl_preview_hint.setObjectName("MutedText")
+        prev_hdr.addWidget(self.lbl_preview_hint)
+        prev_hdr.addStretch()
+
+        # Clear Whole Keyboard vs By Zone segmented switch
+        self.zone_mode_bar = QWidget()
+        zm_lay = QHBoxLayout(self.zone_mode_bar)
+        zm_lay.setContentsMargins(0, 0, 0, 0)
+        zm_lay.setSpacing(4)
+        self.btn_mode_whole = QPushButton("Whole Keyboard")
+        self.btn_mode_whole.setCheckable(True)
+        self.btn_mode_whole.setChecked(True)
+        self.btn_mode_whole.setCursor(Qt.PointingHandCursor)
+        self.btn_mode_byzone = QPushButton("By Zone")
+        self.btn_mode_byzone.setCheckable(True)
+        self.btn_mode_byzone.setCursor(Qt.PointingHandCursor)
+        self._zone_mode_group = QButtonGroup(self)
+        self._zone_mode_group.addButton(self.btn_mode_whole)
+        self._zone_mode_group.addButton(self.btn_mode_byzone)
+        self.btn_mode_whole.clicked.connect(lambda: self._set_zone_edit_mode(False))
+        self.btn_mode_byzone.clicked.connect(lambda: self._set_zone_edit_mode(True))
+        zm_lay.addWidget(self.btn_mode_whole)
+        zm_lay.addWidget(self.btn_mode_byzone)
+
+        self.btn_zone_all_same = QPushButton("Copy to All")
+        self.btn_zone_all_same.setToolTip("Apply the selected zone's color to every zone")
+        self.btn_zone_all_same.clicked.connect(self._copy_selected_zone_to_all)
+        self.btn_zone_all_same.hide()
+        zm_lay.addWidget(self.btn_zone_all_same)
+
+        prev_hdr.addWidget(self.zone_mode_bar)
+        self.preview_card.vbox.addLayout(prev_hdr)
+
+        self.kbd_preview = ZoneKeyboardPreviewWidget(on_zone_clicked=self._on_preview_zone_clicked)
+        self.preview_card.vbox.addWidget(self.kbd_preview)
+        tab_eff_lay.addWidget(self.preview_card)
+
+        # Hidden legacy sync controls kept wired for compatibility
+        self.cmb_mode = QComboBox()
+        self.cmb_mode.hide()
+        for m in ("off", *RGB_MODES.keys()):
+            self.cmb_mode.addItem(m.replace("_", " ").title(), m)
+        idx_st = self.cmb_mode.findData("static")
+        if idx_st >= 0:
+            self.cmb_mode.setCurrentIndex(idx_st)
+        self.cmb_mode.currentIndexChanged.connect(self._sync_rgb_ui_state)
+
         self.cmb_dir = QComboBox()
+        self.cmb_dir.hide()
         self.cmb_dir.addItem("Right to Left", "rtl")
         self.cmb_dir.addItem("Left to Right", "ltr")
         self.cmb_dir.addItem("None", "none")
-        top_row.addWidget(self.cmb_dir)
 
         self.chk_sync = QCheckBox("Sync All Zones")
         self.chk_sync.setChecked(True)
-        top_row.addWidget(self.chk_sync)
-        top_row.addStretch()
-        self.rgb_card.vbox.addLayout(top_row)
+        self.chk_sync.hide()
+        self.chk_sync.toggled.connect(lambda ch: self._set_zone_edit_mode(not ch))
 
+        # Main Controls Card: 1. Effect -> 2. Color -> 3. Brightness/Speed/Direction -> Apply
+        self.rgb_card = SectionCard()
+        self.rgb_card.vbox.setContentsMargins(12, 8, 12, 8)
+        self.rgb_card.vbox.setSpacing(6)
+
+        # Step 1: Visual Effect Tiles
+        eff_hdr = QHBoxLayout()
+        eff_lbl = QLabel("1.  CHOOSE EFFECT")
+        eff_lbl.setObjectName("SectionTitle")
+        eff_hdr.addWidget(eff_lbl)
+        eff_hdr.addStretch()
+        self.rgb_card.vbox.addLayout(eff_hdr)
+
+        self.effect_grid = QGridLayout()
+        self.effect_grid.setSpacing(5)
+        self._effect_group = QButtonGroup(self)
+        self.rgb_card.vbox.addLayout(self.effect_grid)
+
+        # Step 2: Color & Zone Selection (contextual!)
+        self.color_section = QWidget()
+        col_lay = QVBoxLayout(self.color_section)
+        col_lay.setContentsMargins(0, 0, 0, 0)
+        col_lay.setSpacing(8)
+
+        col_hdr_row = QHBoxLayout()
+        col_hdr_row.setSpacing(10)
+        self.lbl_color_step = QLabel("2.  PICK COLOR")
+        self.lbl_color_step.setObjectName("SectionTitle")
+        col_hdr_row.addWidget(self.lbl_color_step)
+        self.lbl_color_context = QLabel("")
+        self.lbl_color_context.setObjectName("MutedText")
+        col_hdr_row.addWidget(self.lbl_color_context)
+        col_hdr_row.addStretch()
+        col_lay.addLayout(col_hdr_row)
+
+        # Friendly note shown for Rainbow / Off modes instead of disabled buttons
+        self.lbl_color_note = QLabel("")
+        self.lbl_color_note.setObjectName("MutedText")
+        self.lbl_color_note.setWordWrap(True)
+        surf_init = _get_surface()
+        self.lbl_color_note.setStyleSheet(
+            f"background-color: {surf_init['tile']}; border: 1px solid {surf_init['border']}; border-radius: 6px; "
+            f"padding: 9px 12px; color: {_TEXT_MUTED}; font-size: 8.75pt;"
+        )
+        self.lbl_color_note.hide()
+        col_lay.addWidget(self.lbl_color_note)
+
+        # Controls wrapper shown when effect actually accepts color
+        self.color_controls_wrap = QWidget()
+        cc_lay = QVBoxLayout(self.color_controls_wrap)
+        cc_lay.setContentsMargins(0, 0, 0, 0)
+        cc_lay.setSpacing(10)
+
+        # Zone buttons row (kept as self.zones_widget for test compatibility)
         self.zones_widget = QWidget()
         zones_row = QHBoxLayout(self.zones_widget)
         zones_row.setContentsMargins(0, 0, 0, 0)
@@ -2884,74 +4856,179 @@ class LightingPage(QWidget):
         self.zone_btns: List[QPushButton] = []
         for idx in range(4):
             zb = QPushButton(f"Zone {idx + 1}")
-            zb.clicked.connect(lambda _c=False, i=idx: self._pick_color(i))
+            zb.setCursor(Qt.PointingHandCursor)
+            zb.setMinimumHeight(34)
+            zb.clicked.connect(lambda _c=False, i=idx: self._on_zone_pill_clicked(i))
             self.zone_btns.append(zb)
             zones_row.addWidget(zb)
-        self.rgb_card.vbox.addWidget(self.zones_widget)
+        cc_lay.addWidget(self.zones_widget)
 
-        swatch_grid = QGridLayout()
-        swatch_grid.setSpacing(6)
-        lbl_sw = QLabel("Quick Palette:")
-        lbl_sw.setObjectName("MutedText")
-        swatch_grid.addWidget(lbl_sw, 0, 0)
-        for idx, (sname, srgb) in enumerate(PREDATOR_COLOR_SWATCHES):
-            sb = QPushButton(sname)
-            sb.setStyleSheet(
-                f"border-left: 4px solid rgb({srgb[0]},{srgb[1]},{srgb[2]}); padding: 4px 8px;"
-            )
-            sb.clicked.connect(lambda _c=False, c=srgb: self._apply_quick_swatch(c))
-            swatch_grid.addWidget(sb, idx // 3, (idx % 3) + 1)
-        swatch_grid.setColumnStretch(4, 1)
-        self.rgb_card.vbox.addLayout(swatch_grid)
-        self._refresh_swatches()
+        # Visual Swatch Dots + Custom Color Picker button
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(8)
+        sw_lbl = QLabel("Swatches:")
+        sw_lbl.setObjectName("MutedText")
+        sw_row.addWidget(sw_lbl)
+        for sname, srgb in RGB_QUICK_SWATCHES:
+            dot = ColorSwatchDot(sname, srgb)
+            dot.clicked.connect(lambda _c=False, c=srgb: self._apply_quick_swatch(c))
+            self._swatch_dots.append(dot)
+            sw_row.addWidget(dot)
+        sw_row.addSpacing(6)
+        self.btn_custom_color = QPushButton("Custom Color...")
+        self.btn_custom_color.setCursor(Qt.PointingHandCursor)
+        self.btn_custom_color.setMinimumHeight(32)
+        self.btn_custom_color.clicked.connect(self._pick_active_color)
+        sw_row.addWidget(self.btn_custom_color)
+        sw_row.addStretch()
+        cc_lay.addLayout(sw_row)
 
-        sl_grid = QGridLayout()
-        sl_grid.setHorizontalSpacing(14)
-        sl_grid.setVerticalSpacing(10)
-        sl_grid.addWidget(QLabel("Brightness"), 0, 0)
+        col_lay.addWidget(self.color_controls_wrap)
+        self.rgb_card.vbox.addWidget(self.color_section)
+
+        # Step 3: Brightness, Speed & Direction (clean grid, only relevant controls visible)
+        tune_hdr = QLabel("3.  BRIGHTNESS & MOTION")
+        tune_hdr.setObjectName("SectionTitle")
+        self.rgb_card.vbox.addWidget(tune_hdr)
+
+        tune_grid = QGridLayout()
+        tune_grid.setHorizontalSpacing(14)
+        tune_grid.setVerticalSpacing(10)
+
+        # Brightness row (always shown for RGB)
+        lbl_br_title = QLabel("Brightness")
+        lbl_br_title.setMinimumWidth(82)
+        tune_grid.addWidget(lbl_br_title, 0, 0)
         self.sld_bright = QSlider(Qt.Horizontal)
         self.sld_bright.setRange(0, 100)
         self.sld_bright.setValue(100)
+        self.sld_bright.valueChanged.connect(self._on_brightness_changed)
         self.lbl_bright = QLabel("100%")
         self.lbl_bright.setObjectName("MonoLabel")
-        self.lbl_bright.setMinimumWidth(48)
-        self.sld_bright.valueChanged.connect(lambda v: self.lbl_bright.setText(f"{v}%"))
-        sl_grid.addWidget(self.sld_bright, 0, 1)
-        sl_grid.addWidget(self.lbl_bright, 0, 2)
+        self.lbl_bright.setMinimumWidth(46)
+        br_chips = QHBoxLayout()
+        br_chips.setSpacing(4)
+        for pct_q in (0, 25, 50, 75, 100):
+            qb = QPushButton("Off" if pct_q == 0 else f"{pct_q}%")
+            qb.setCursor(Qt.PointingHandCursor)
+            qb.setStyleSheet("padding: 3px 8px; font-size: 8pt;")
+            qb.clicked.connect(lambda _c=False, p=pct_q: self.sld_bright.setValue(p))
+            br_chips.addWidget(qb)
+        tune_grid.addWidget(self.sld_bright, 0, 1)
+        tune_grid.addWidget(self.lbl_bright, 0, 2)
+        tune_grid.addLayout(br_chips, 0, 3)
 
-        sl_grid.addWidget(QLabel("Speed"), 1, 0)
+        # Speed row (hidden when effect is Static or Off)
+        self.lbl_speed_title = QLabel("Speed")
+        tune_grid.addWidget(self.lbl_speed_title, 1, 0)
         self.sld_speed = QSlider(Qt.Horizontal)
         self.sld_speed.setRange(0, 9)
         self.sld_speed.setValue(5)
-        self.lbl_speed = QLabel("5")
+        self.sld_speed.valueChanged.connect(self._on_speed_changed)
+        self.lbl_speed = QLabel("Medium (5)")
         self.lbl_speed.setObjectName("MonoLabel")
-        self.lbl_speed.setMinimumWidth(48)
-        self.sld_speed.valueChanged.connect(lambda v: self.lbl_speed.setText(f"{v}"))
-        sl_grid.addWidget(self.sld_speed, 1, 1)
-        sl_grid.addWidget(self.lbl_speed, 1, 2)
-        self.rgb_card.vbox.addLayout(sl_grid)
+        self.lbl_speed.setMinimumWidth(90)
+        self.dir_wrap = QWidget()
+        dir_lay = QHBoxLayout(self.dir_wrap)
+        dir_lay.setContentsMargins(0, 0, 0, 0)
+        dir_lay.setSpacing(4)
+        self.btn_dir_rtl = QPushButton("← R to L")
+        self.btn_dir_rtl.setCheckable(True)
+        self.btn_dir_rtl.setChecked(True)
+        self.btn_dir_rtl.setCursor(Qt.PointingHandCursor)
+        self.btn_dir_rtl.setStyleSheet("padding: 4px 10px; font-size: 8pt;")
+        self.btn_dir_ltr = QPushButton("L to R →")
+        self.btn_dir_ltr.setCheckable(True)
+        self.btn_dir_ltr.setCursor(Qt.PointingHandCursor)
+        self.btn_dir_ltr.setStyleSheet("padding: 4px 10px; font-size: 8pt;")
+        self._dir_group = QButtonGroup(self)
+        self._dir_group.addButton(self.btn_dir_rtl)
+        self._dir_group.addButton(self.btn_dir_ltr)
+        self.btn_dir_rtl.clicked.connect(lambda: self._set_direction("rtl"))
+        self.btn_dir_ltr.clicked.connect(lambda: self._set_direction("ltr"))
+        dir_lay.addWidget(self.btn_dir_rtl)
+        dir_lay.addWidget(self.btn_dir_ltr)
+        tune_grid.addWidget(self.sld_speed, 1, 1)
+        tune_grid.addWidget(self.lbl_speed, 1, 2)
+        tune_grid.addWidget(self.dir_wrap, 1, 3)
 
-        act_row = QHBoxLayout()
+        tune_grid.setColumnStretch(1, 1)
+        self.rgb_card.vbox.addLayout(tune_grid)
+
+        # Divider line before presets + apply bar
+        self._lighting_divider = QFrame()
+        self._lighting_divider.setFixedHeight(1)
+        self._lighting_divider.setStyleSheet(f"background-color: {_get_surface()['border']};")
+        self.rgb_card.vbox.addWidget(self._lighting_divider)
+
+        # Quick Looks + Presets + Primary Apply Bar
+        bottom_bar = QHBoxLayout()
+        bottom_bar.setSpacing(6)
+
+        looks_lbl = QLabel("Quick Looks:")
+        looks_lbl.setObjectName("MutedText")
+        bottom_bar.addWidget(looks_lbl)
+        for preset in BUILTIN_LIGHTING_PRESETS:
+            pb = QPushButton(preset["name"])
+            pb.setCursor(Qt.PointingHandCursor)
+            c0 = preset["zones"][0]
+            c3 = preset["zones"][3]
+            pb.setStyleSheet(
+                f"border-left: 3px solid rgb({c0[0]},{c0[1]},{c0[2]}); "
+                f"border-right: 3px solid rgb({c3[0]},{c3[1]},{c3[2]}); padding: 4px 8px; font-size: 8pt;"
+            )
+            pb.clicked.connect(lambda _c=False, pr=preset: self._apply_builtin_look(pr))
+            bottom_bar.addWidget(pb)
+
+        bottom_bar.addStretch()
+
         self.cmb_presets = QComboBox()
-        self.cmb_presets.setMinimumWidth(160)
-        self.btn_load_preset = QPushButton("Load Preset")
+        self.cmb_presets.setMinimumWidth(140)
+        self.cmb_presets.setMaximumWidth(180)
+        self.cmb_presets.activated.connect(lambda _idx: self._load_preset())
+        bottom_bar.addWidget(self.cmb_presets)
+
+        self.btn_load_preset = QPushButton("Load")
         self.btn_load_preset.clicked.connect(self._load_preset)
+        self.btn_load_preset.hide()
         self.btn_save_preset = QPushButton("Save Preset")
+        self.btn_save_preset.setCursor(Qt.PointingHandCursor)
         self.btn_save_preset.clicked.connect(self._save_preset)
-        self.btn_apply_rgb = QPushButton("Apply Lighting")
+        bottom_bar.addWidget(self.btn_save_preset)
+        self.btn_delete_preset = QPushButton("Delete")
+        self.btn_delete_preset.setCursor(Qt.PointingHandCursor)
+        self.btn_delete_preset.setToolTip("Delete the selected saved preset")
+        self.btn_delete_preset.clicked.connect(self._delete_preset)
+        self.btn_delete_preset.setEnabled(False)
+        bottom_bar.addWidget(self.btn_delete_preset)
+
+        self.rgb_card.vbox.addLayout(bottom_bar)
+
+        apply_bar = QHBoxLayout()
+        apply_bar.setSpacing(12)
+        self.chk_auto_apply = AnimatedToggle()
+        self.chk_auto_apply.setChecked(False)
+        lbl_aa = QLabel("Auto-Apply changes live")
+        lbl_aa.setObjectName("MutedText")
+        lbl_aa.setToolTip("Automatically send changes to the keyboard right after you click or adjust a slider.")
+        apply_bar.addWidget(self.chk_auto_apply)
+        apply_bar.addWidget(lbl_aa)
+        apply_bar.addStretch()
+
+        self.btn_apply_rgb = QPushButton("Apply to Keyboard")
         self.btn_apply_rgb.setObjectName("PrimaryBtn")
-        self.btn_apply_rgb.clicked.connect(self._apply_rgb)
-        act_row.addWidget(self.cmb_presets)
-        act_row.addWidget(self.btn_load_preset)
-        act_row.addWidget(self.btn_save_preset)
-        act_row.addStretch()
-        act_row.addWidget(self.btn_apply_rgb)
-        self.rgb_card.vbox.addLayout(act_row)
+        self.btn_apply_rgb.setMinimumHeight(34)
+        self.btn_apply_rgb.setMinimumWidth(160)
+        self.btn_apply_rgb.setCursor(Qt.PointingHandCursor)
+        self.btn_apply_rgb.clicked.connect(lambda: self._apply_rgb(show_feedback=True))
+        apply_bar.addWidget(self.btn_apply_rgb)
+        self.rgb_card.vbox.addLayout(apply_bar)
+
         tab_eff_lay.addWidget(self.rgb_card)
         tab_eff_lay.addStretch()
-        self.lighting_tabs.addTab(self.tab_effects, "Effects && Zones")
+        self.lighting_tabs.addTab(self.tab_effects, "Keyboard")
 
-        # Interactive Per-Key RGB Editor Tab (only shown when per-key RGB is detected)
+        # ── Tab 1: Interactive Per-Key RGB Editor (only shown when per-key RGB is detected) ──
         self.tab_perkey = QWidget()
         tab_pk_lay = QVBoxLayout(self.tab_perkey)
         tab_pk_lay.setContentsMargins(6, 10, 6, 6)
@@ -2981,12 +5058,17 @@ class LightingPage(QWidget):
         self.perkey_card.vbox.addLayout(pk_tools)
 
         self.perkey_widget = PerKeyKeyboardWidget(on_key_clicked=self._on_perkey_clicked)
-        self.perkey_card.vbox.addWidget(self.perkey_widget)
+        pk_center_row = QHBoxLayout()
+        pk_center_row.addStretch(1)
+        pk_center_row.addWidget(self.perkey_widget, 8)
+        pk_center_row.addStretch(1)
+        self.perkey_card.vbox.addLayout(pk_center_row)
 
         pk_apply_row = QHBoxLayout()
         pk_apply_row.addStretch()
         self.btn_apply_perkey = QPushButton("Apply Per-Key Matrix")
         self.btn_apply_perkey.setObjectName("PrimaryBtn")
+        self.btn_apply_perkey.setMinimumHeight(36)
         self.btn_apply_perkey.clicked.connect(self._apply_perkey_matrix)
         pk_apply_row.addWidget(self.btn_apply_perkey)
         self.perkey_card.vbox.addLayout(pk_apply_row)
@@ -2994,11 +5076,14 @@ class LightingPage(QWidget):
         tab_pk_lay.addStretch()
         self._perkey_tab_idx = self.lighting_tabs.addTab(self.tab_perkey, "Per-Key Matrix")
 
-        # Lightbar / Chassis Accent Tab (EC\ACPI2 & USB Lightbar)
+        # ── Tab 2: Lightbar / Chassis Accent ──
         self.tab_lightbar = QWidget()
         tab_lb_lay = QVBoxLayout(self.tab_lightbar)
         tab_lb_lay.setContentsMargins(6, 10, 6, 6)
         self.lb_card = SectionCard("Chassis Lightbar & Logo")
+        self.lb_preview = LightbarPreviewWidget()
+        self.lb_card.vbox.addWidget(self.lb_preview)
+
         lb_row = QHBoxLayout()
         lb_row.setSpacing(10)
         lb_row.addWidget(QLabel("Mode:"))
@@ -3006,20 +5091,24 @@ class LightingPage(QWidget):
         for val, lbl in LIGHTBAR_MODES:
             self.cmb_lb_mode.addItem(lbl, val)
         self.cmb_lb_mode.setCurrentIndex(1)
+        self.cmb_lb_mode.currentIndexChanged.connect(self._refresh_lb_preview)
         lb_row.addWidget(self.cmb_lb_mode)
 
         lb_row.addWidget(QLabel("Dir:"))
         self.cmb_lb_dir = QComboBox()
-        self.cmb_lb_dir.addItem("RTL", "rtl")
-        self.cmb_lb_dir.addItem("LTR", "ltr")
+        self.cmb_lb_dir.addItem("R to L", "rtl")
+        self.cmb_lb_dir.addItem("L to R", "ltr")
         self.cmb_lb_dir.addItem("None", "none")
+        self.cmb_lb_dir.currentIndexChanged.connect(self._refresh_lb_preview)
         lb_row.addWidget(self.cmb_lb_dir)
 
         self.btn_lb_color = QPushButton("Color")
         self.btn_lb_color.clicked.connect(self._pick_lb_color)
         lb_row.addWidget(self.btn_lb_color)
 
-        self.chk_lb_zones = QCheckBox("Split L/R Zones")
+        self.chk_lb_zones = QCheckBox("Split L/R (Static)")
+        self.chk_lb_zones.setToolTip("Split Left and Right lightbar zones (available in Static mode only)")
+        self.chk_lb_zones.toggled.connect(self._refresh_lb_preview)
         lb_row.addWidget(self.chk_lb_zones)
 
         self.btn_lb_z1 = QPushButton("Left")
@@ -3028,83 +5117,428 @@ class LightingPage(QWidget):
         self.btn_lb_z2.clicked.connect(lambda: self._pick_lb_zone(1))
         lb_row.addWidget(self.btn_lb_z1)
         lb_row.addWidget(self.btn_lb_z2)
+        lb_row.addStretch()
+        self.lb_card.vbox.addLayout(lb_row)
 
-        lb_row.addWidget(QLabel("Br:"))
+        lb_sl_row = QHBoxLayout()
+        lb_sl_row.setSpacing(10)
+        lb_sl_row.addWidget(QLabel("Brightness"))
         self.sld_lb_bright = QSlider(Qt.Horizontal)
         self.sld_lb_bright.setRange(0, 100)
         self.sld_lb_bright.setValue(100)
-        lb_row.addWidget(self.sld_lb_bright, 1)
+        self.lbl_lb_bright = QLabel("100%")
+        self.lbl_lb_bright.setObjectName("MonoLabel")
+        self.lbl_lb_bright.setMinimumWidth(42)
+        self.sld_lb_bright.valueChanged.connect(self._on_lb_slider_changed)
+        lb_sl_row.addWidget(self.sld_lb_bright, 1)
+        lb_sl_row.addWidget(self.lbl_lb_bright)
 
-        lb_row.addWidget(QLabel("Spd:"))
+        lb_sl_row.addWidget(QLabel("Speed"))
         self.sld_lb_speed = QSlider(Qt.Horizontal)
         self.sld_lb_speed.setRange(0, 9)
         self.sld_lb_speed.setValue(5)
-        lb_row.addWidget(self.sld_lb_speed)
+        self.lbl_lb_speed = QLabel("5")
+        self.lbl_lb_speed.setObjectName("MonoLabel")
+        self.lbl_lb_speed.setMinimumWidth(24)
+        self.sld_lb_speed.valueChanged.connect(self._on_lb_slider_changed)
+        lb_sl_row.addWidget(self.sld_lb_speed, 1)
+        lb_sl_row.addWidget(self.lbl_lb_speed)
 
         self.btn_apply_lb = QPushButton("Apply Lightbar")
         self.btn_apply_lb.setObjectName("PrimaryBtn")
+        self.btn_apply_lb.setMinimumHeight(34)
         self.btn_apply_lb.clicked.connect(self._apply_lightbar)
-        lb_row.addWidget(self.btn_apply_lb)
-        self.lb_card.vbox.addLayout(lb_row)
+        lb_sl_row.addWidget(self.btn_apply_lb)
+        self.lb_card.vbox.addLayout(lb_sl_row)
+
         tab_lb_lay.addWidget(self.lb_card)
         tab_lb_lay.addStretch()
         self._lightbar_tab_idx = self.lighting_tabs.addTab(self.tab_lightbar, "Chassis Lightbar")
 
+        # Shared status confirmation bar below lighting_tabs so Tabs 0, 1, and 2 all see it
+        status_row = QHBoxLayout()
+        status_row.addStretch()
+        self.lbl_apply_status = QLabel("")
+        self.lbl_apply_status.setStyleSheet(f"color: {_COLOR_GREEN}; font-weight: 600; font-size: 8.75pt;")
+        status_row.addWidget(self.lbl_apply_status)
+        self._root_layout.addLayout(status_row)
+
+        self._rebuild_effect_tiles(("static", "breathing", "neon", "wave", "shifting", "zoom", "meteor", "twinkling", "off"))
+        self._refresh_swatches()
         self._refresh_perkey_paint_swatch()
         self._refresh_lb_swatch()
         self._reload_presets()
         self._sync_rgb_ui_state()
 
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self._root_layout.setContentsMargins(dt["page_mx"], max(10, dt["page_my"] - 4), dt["page_mx"], max(10, dt["page_my"] - 4))
+        self._root_layout.setSpacing(max(6, dt["page_gap"] - 4))
+        for card in (self.kbd_led_card, self.no_lighting_card, self.preview_card, self.rgb_card, self.perkey_card, self.lb_card):
+            card.apply_density(density)
+
+    def _on_led_slider_changed(self, v: int) -> None:
+        mx = self.sld_led_bright.maximum()
+        self.lbl_led_bright.setText(f"{v}/{mx}")
+
+    def _on_lb_slider_changed(self) -> None:
+        br = self.sld_lb_bright.value()
+        self.lbl_lb_bright.setText("Off" if br == 0 else f"{br}%")
+        self.lbl_lb_speed.setText(str(self.sld_lb_speed.value()))
+        self._refresh_lb_preview()
+
+    def _speed_label(self, v: int) -> str:
+        if v <= 2:
+            return f"Slow ({v})"
+        if v <= 6:
+            return f"Medium ({v})"
+        return f"Fast ({v})"
+
+    def _rebuild_effect_tiles(self, eff_list: Tuple[str, ...]) -> None:
+        cur_eff = self.cmb_mode.currentData() or "static"
+        # Put "static" first and "off" last for intuitive scanning
+        ordered = [e for e in eff_list if e not in ("static", "off")]
+        final_order: List[str] = []
+        if "static" in eff_list:
+            final_order.append("static")
+        final_order.extend(ordered)
+        if "off" in eff_list:
+            final_order.append("off")
+
+        if tuple(self._effect_tiles.keys()) == tuple(final_order):
+            for eid, tile in self._effect_tiles.items():
+                tile.set_accent(self._accent)
+                tile.setChecked(eid == cur_eff)
+            return
+
+        for btn in self._effect_tiles.values():
+            self._effect_group.removeButton(btn)
+            btn.hide()
+            btn.setParent(None)
+            btn.deleteLater()
+        self._effect_tiles.clear()
+        while self.effect_grid.count():
+            self.effect_grid.takeAt(0)
+
+        cols = 3
+        for idx, eff_id in enumerate(final_order):
+            meta = EFFECT_METADATA.get(eff_id, {})
+            title = str(meta.get("title", eff_id.replace("_", " ").title()))
+            subtitle = str(meta.get("subtitle", "Lighting mode"))
+            tile = EffectTileButton(eff_id, title, subtitle)
+            tile.set_accent(self._accent)
+            tile.setChecked(eff_id == cur_eff)
+            tile.clicked.connect(lambda _c=False, eid=eff_id: self._select_effect(eid))
+            self._effect_group.addButton(tile)
+            self._effect_tiles[eff_id] = tile
+            self.effect_grid.addWidget(tile, idx // cols, idx % cols)
+
+    def _select_effect(self, effect_id: str) -> None:
+        self._user_dirty = True
+        idx = self.cmb_mode.findData(effect_id)
+        if idx >= 0:
+            self.cmb_mode.setCurrentIndex(idx)
+        for eid, tile in self._effect_tiles.items():
+            tile.setChecked(eid == effect_id)
+        self._sync_rgb_ui_state()
+        self._maybe_auto_apply()
+
+    def _set_zone_edit_mode(self, by_zone: bool) -> None:
+        self._user_dirty = True
+        self._zone_mode_custom = by_zone
+        self.chk_sync.blockSignals(True)
+        self.chk_sync.setChecked(not by_zone)
+        self.chk_sync.blockSignals(False)
+        self.btn_mode_whole.setChecked(not by_zone)
+        self.btn_mode_byzone.setChecked(by_zone)
+        self.btn_zone_all_same.setVisible(by_zone)
+        if not by_zone:
+            # Make all 4 zones match the currently selected zone immediately in preview
+            c = self.zone_colors[self._selected_zone]
+            self.zone_colors = [c] * 4
+        self._refresh_swatches()
+        self._sync_rgb_ui_state()
+        self._maybe_auto_apply()
+
+    def _copy_selected_zone_to_all(self) -> None:
+        self._user_dirty = True
+        c = self.zone_colors[self._selected_zone]
+        self.zone_colors = [c] * 4
+        self._refresh_swatches()
+        self._refresh_preview()
+        self._maybe_auto_apply()
+
+    def _on_preview_zone_clicked(self, zone_idx: int) -> None:
+        if (self.cmb_mode.currentData() or "static") != "static":
+            return
+        self._selected_zone = zone_idx
+        if not self._zone_mode_custom:
+            self._set_zone_edit_mode(True)
+            return
+        self._refresh_swatches()
+        self._refresh_preview()
+
+    def _on_zone_pill_clicked(self, idx: int) -> None:
+        self._selected_zone = idx
+        if self._zone_mode_custom and (self.cmb_mode.currentData() or "static") == "static":
+            self._refresh_swatches()
+            self._refresh_preview()
+            return
+        self._pick_active_color()
+
+    def _active_target_color(self) -> RGBTuple:
+        mode = self.cmb_mode.currentData() or "static"
+        if self._snap and self._snap.perkey_rgb:
+            return self.perkey_paint_color
+        if mode == "static":
+            return self.zone_colors[self._selected_zone]
+        return self._effect_color
+
+    def _set_active_target_color(self, rgb: RGBTuple) -> None:
+        self._user_dirty = True
+        rgb = _clamp_rgb(rgb)
+        mode = self.cmb_mode.currentData() or "static"
+        self.perkey_paint_color = rgb
+        if mode == "static":
+            if self._zone_mode_custom and self._snap and self._snap.keyboard_mode in ("4zone", "3zone"):
+                self.zone_colors[self._selected_zone] = rgb
+            else:
+                self.zone_colors = [rgb] * 4
+            self._effect_color = rgb
+        else:
+            # Dynamic effect: do NOT wipe custom 4-zone Static colors!
+            self._effect_color = rgb
+        self._refresh_swatches()
+        self._refresh_perkey_paint_swatch()
+        self._refresh_preview()
+        self._maybe_auto_apply()
+
+    def _on_brightness_changed(self, v: int) -> None:
+        self._user_dirty = True
+        self.lbl_bright.setText("Off" if v == 0 else f"{v}%")
+        self._refresh_preview()
+        self._maybe_auto_apply()
+
+    def _on_speed_changed(self, v: int) -> None:
+        self._user_dirty = True
+        self.lbl_speed.setText(self._speed_label(v))
+        self._refresh_preview()
+        self._maybe_auto_apply()
+
+    def _set_direction(self, d: str) -> None:
+        self._user_dirty = True
+        idx = self.cmb_dir.findData(d)
+        if idx >= 0:
+            self.cmb_dir.setCurrentIndex(idx)
+        self._dir_group.setExclusive(False)
+        self.btn_dir_rtl.setChecked(d == "rtl")
+        self.btn_dir_ltr.setChecked(d == "ltr")
+        self._dir_group.setExclusive(True)
+        self._refresh_preview()
+        self._maybe_auto_apply()
+
+    def _maybe_auto_apply(self) -> None:
+        if self.chk_auto_apply.isChecked() and self._snap and self._snap.writable:
+            self._auto_apply_timer.start()
+
+    def _refresh_preview(self) -> None:
+        mode = self.cmb_mode.currentData() or "static"
+        z_count = self._snap.zone_count if (self._snap and self._snap.zone_count in (3, 4)) else 4
+        is_zoned_static = (
+            mode == "static"
+            and (self._snap is None or self._snap.keyboard_mode in ("4zone", "3zone"))
+        )
+        self.kbd_preview.set_accent(self._accent)
+        self.kbd_preview.set_state(
+            zone_count=z_count,
+            zone_colors=self.zone_colors,
+            effect_mode=mode,
+            effect_color=self._effect_color,
+            brightness=self.sld_bright.value(),
+            speed=self.sld_speed.value(),
+            direction=self.cmb_dir.currentData() or "rtl",
+            selected_zone=self._selected_zone if (is_zoned_static and self._zone_mode_custom) else None,
+            zone_interactive=is_zoned_static,
+        )
+
+    def _refresh_lb_preview(self) -> None:
+        lb_mode = self.cmb_lb_mode.currentData() or "static"
+        is_static = lb_mode == "static"
+        self.chk_lb_zones.setEnabled(is_static)
+        if not is_static and self.chk_lb_zones.isChecked():
+            self.chk_lb_zones.blockSignals(True)
+            self.chk_lb_zones.setChecked(False)
+            self.chk_lb_zones.blockSignals(False)
+        split = is_static and self.chk_lb_zones.isChecked()
+        left = self.lightbar_zones[0] if split else self.lightbar_color
+        right = self.lightbar_zones[1] if split else self.lightbar_color
+        self.btn_lb_z1.setVisible(split)
+        self.btn_lb_z2.setVisible(split)
+        self.btn_lb_color.setVisible(not split)
+        self.lb_preview.set_state(
+            mode=lb_mode,
+            left=left,
+            right=right,
+            brightness=self.sld_lb_bright.value(),
+            speed=self.sld_lb_speed.value(),
+            direction=self.cmb_lb_dir.currentData() or "rtl",
+        )
+
     def _refresh_swatches(self) -> None:
+        active = self._active_target_color()
+        mode = self.cmb_mode.currentData() or "static"
+        is_by_zone = mode == "static" and self._zone_mode_custom
+        border_base = _get_surface()["border_strong"]
+
         for idx, btn in enumerate(self.zone_btns):
             r, g, b = self.zone_colors[idx]
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            fg = "#000000" if lum > 140 else "#FFFFFF"
-            btn.setStyleSheet(f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid #3F3F4A;")
+            fg = _contrast_fg(QColor(r, g, b))
+            is_sel = is_by_zone and idx == self._selected_zone
+            border = "2px solid #FFFFFF" if is_sel else f"1px solid {border_base}"
+            prefix = "▸ " if is_sel else ""
+            btn.setText(f"{prefix}Zone {idx + 1}  #{r:02X}{g:02X}{b:02X}")
+            btn.setStyleSheet(
+                f"background-color: rgb({r},{g},{b}); color: {fg}; border: {border}; "
+                "border-radius: 12px; font-weight: 700; font-size: 8pt; padding: 5px 10px;"
+            )
+
+        for dot in self._swatch_dots:
+            dot.set_selected(dot.rgb == active)
+
+        r, g, b = active
+        fg = _contrast_fg(QColor(r, g, b))
+        self.btn_custom_color.setText(f"Custom  #{r:02X}{g:02X}{b:02X}")
+        self.btn_custom_color.setStyleSheet(
+            f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid {border_base}; "
+            "border-radius: 12px; font-weight: 700; font-size: 8pt; padding: 4px 14px;"
+        )
 
     def _refresh_perkey_paint_swatch(self) -> None:
         r, g, b = self.perkey_paint_color
-        lum = 0.299 * r + 0.587 * g + 0.114 * b
-        fg = "#000000" if lum > 140 else "#FFFFFF"
-        self.btn_pk_color.setStyleSheet(f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid #3F3F4A;")
+        fg = _contrast_fg(QColor(r, g, b))
+        self.btn_pk_color.setStyleSheet(
+            f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid {_get_surface()['border_strong']};"
+        )
 
     def _refresh_lb_swatch(self) -> None:
+        border_col = _get_surface()["border_strong"]
         for btn, (r, g, b) in (
             (self.btn_lb_color, self.lightbar_color),
             (self.btn_lb_z1, self.lightbar_zones[0]),
             (self.btn_lb_z2, self.lightbar_zones[1]),
         ):
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            fg = "#000000" if lum > 140 else "#FFFFFF"
-            btn.setStyleSheet(f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid #3F3F4A;")
+            fg = _contrast_fg(QColor(r, g, b))
+            btn.setStyleSheet(f"background-color: rgb({r},{g},{b}); color: {fg}; border: 1px solid {border_col};")
+        self._refresh_lb_preview()
 
     def _sync_rgb_ui_state(self) -> None:
-        mode = self.cmb_mode.currentData()
-        is_static = mode == "static"
+        mode = self.cmb_mode.currentData() or "static"
+        meta = EFFECT_METADATA.get(mode, {})
+        uses_color = bool(meta.get("uses_color", True))
+        uses_zones = bool(meta.get("uses_zones", False))
+        uses_speed = bool(meta.get("uses_speed", False))
+        uses_dir = bool(meta.get("uses_direction", False))
         is_off = mode == "off"
-        self.sld_speed.setEnabled(not is_static and not is_off)
-        self.cmb_dir.setEnabled(not is_static and not is_off)
-        self.chk_sync.setEnabled(is_static)
-        for i, btn in enumerate(self.zone_btns):
-            btn.setEnabled(not is_off and (is_static or i == 0))
+        is_zoned_hw = (self._snap is None) or (self._snap.keyboard_mode in ("4zone", "3zone"))
+
+        for eid, tile in self._effect_tiles.items():
+            tile.setChecked(eid == mode)
+
+        # Zone switch above preview only relevant on Static + Zoned keyboards
+        self.zone_mode_bar.setVisible(uses_zones and is_zoned_hw)
+        self.btn_zone_all_same.setVisible(uses_zones and is_zoned_hw and self._zone_mode_custom)
+        if is_off:
+            self.lbl_preview_hint.setText("Backlight off")
+        elif uses_zones and is_zoned_hw and self._zone_mode_custom:
+            self.lbl_preview_hint.setText(f"Editing Zone {self._selected_zone + 1} — click any zone on the keyboard to switch")
+        elif uses_zones and is_zoned_hw:
+            self.lbl_preview_hint.setText("Whole keyboard uses one color — switch to By Zone to customize individually")
+        elif not uses_color:
+            self.lbl_preview_hint.setText("Automatic rainbow spectrum")
+        else:
+            self.lbl_preview_hint.setText("Live animation preview")
+
+        # Color section
+        if is_off:
+            self.color_controls_wrap.hide()
+            self.lbl_color_note.setText("Keyboard backlight will turn off when applied.")
+            self.lbl_color_note.show()
+            self.lbl_color_context.setText("")
+        elif not uses_color:
+            self.color_controls_wrap.hide()
+            self.lbl_color_note.setText(
+                f"{meta.get('title', mode.title())} uses a built-in rainbow spectrum — just adjust brightness and speed below."
+            )
+            self.lbl_color_note.show()
+            self.lbl_color_context.setText("")
+        else:
+            self.lbl_color_note.hide()
+            self.color_controls_wrap.show()
+            show_zone_pills = uses_zones and is_zoned_hw and self._zone_mode_custom
+            self.zones_widget.setVisible(show_zone_pills)
+            if show_zone_pills:
+                self.lbl_color_context.setText(f"Editing Zone {self._selected_zone + 1}")
+            elif uses_zones and is_zoned_hw:
+                self.lbl_color_context.setText("Applies to all zones")
+            else:
+                self.lbl_color_context.setText(f"Color for {meta.get('title', mode.title())}")
+
+        # Speed & Direction rows shown only when effect uses them
+        self.lbl_speed_title.setVisible(uses_speed)
+        self.sld_speed.setVisible(uses_speed)
+        self.lbl_speed.setVisible(uses_speed)
+        self.sld_speed.setEnabled(uses_speed)
+        self.dir_wrap.setVisible(uses_dir)
+        self.cmb_dir.setEnabled(uses_dir)
+        self.sld_bright.setEnabled(not is_off)
+        self.lbl_bright.setEnabled(not is_off)
+
+        # Keep dir buttons synced (clear both when direction=="none")
+        cur_dir = self.cmb_dir.currentData() or "rtl"
+        self._dir_group.setExclusive(False)
+        self.btn_dir_rtl.setChecked(cur_dir == "rtl")
+        self.btn_dir_ltr.setChecked(cur_dir == "ltr")
+        self._dir_group.setExclusive(True)
+
+        self._refresh_swatches()
+        self._refresh_preview()
 
     def _apply_quick_swatch(self, rgb: RGBTuple) -> None:
-        self.zone_colors = [rgb] * 4
-        self.perkey_paint_color = rgb
-        self._refresh_swatches()
-        self._refresh_perkey_paint_swatch()
+        self._set_active_target_color(rgb)
 
-    def _pick_color(self, idx: int) -> None:
-        r, g, b = self.zone_colors[idx]
-        c = QColorDialog.getColor(QColor(r, g, b), self, f"Select Zone {idx + 1} Color")
+    def _apply_builtin_look(self, preset: Dict[str, Any]) -> None:
+        self._user_dirty = True
+        zones = [_clamp_rgb(z) for z in preset["zones"]]
+        all_same = len(set(zones)) == 1
+        self.zone_colors = zones
+        self._effect_color = zones[0]
+        self.perkey_paint_color = zones[0]
+        self._refresh_perkey_paint_swatch()
+        self._zone_mode_custom = not all_same
+        self.btn_mode_whole.setChecked(all_same)
+        self.btn_mode_byzone.setChecked(not all_same)
+        self.chk_sync.blockSignals(True)
+        self.chk_sync.setChecked(all_same)
+        self.chk_sync.blockSignals(False)
+        self.sld_bright.setValue(int(preset.get("brightness", 100)))
+        self._select_effect(str(preset.get("mode", "static")))
+        self._maybe_auto_apply()
+
+    def _pick_active_color(self) -> None:
+        r, g, b = self._active_target_color()
+        mode = self.cmb_mode.currentData() or "static"
+        if mode == "static" and self._zone_mode_custom:
+            title = f"Select Zone {self._selected_zone + 1} Color"
+        else:
+            title = "Select Keyboard Color"
+        c = QColorDialog.getColor(QColor(r, g, b), self, title)
         if not c.isValid():
             return
-        rgb = (c.red(), c.green(), c.blue())
-        if self.chk_sync.isChecked() or self.cmb_mode.currentData() != "static":
-            self.zone_colors = [rgb] * 4
-        else:
-            self.zone_colors[idx] = rgb
-        self._refresh_swatches()
+        self._set_active_target_color((c.red(), c.green(), c.blue()))
+
+    def _pick_color(self, idx: int) -> None:
+        self._selected_zone = idx
+        self._pick_active_color()
 
     def _pick_perkey_color(self) -> None:
         r, g, b = self.perkey_paint_color
@@ -3128,14 +5562,18 @@ class LightingPage(QWidget):
 
     def _pk_clear_all(self) -> None:
         self.perkey_widget.set_all((0, 0, 0))
-        try:
-            self.adapter.set_perkey_rgb(clear=True)
-        except Exception as exc:
-            self._on_error(exc)
+        # Consistent with Fill/WASD/Arrows/F-Row/Numpad/Gradient: only write immediately if Auto-Apply is ON
+        if self.chk_auto_apply.isChecked() and self._snap and (self._snap.perkey_hid_writable or self._snap.daemon_connected):
+            try:
+                self.adapter.set_perkey_rgb(clear=True)
+                self._flash_status("Per-key matrix cleared ✓")
+            except Exception as exc:
+                self._on_error(exc)
 
     def _apply_perkey_matrix(self) -> None:
         try:
             self.adapter.set_perkey_rgb(colors=self.perkey_widget.colors, brightness=self.sld_bright.value())
+            self._flash_status("Per-key colors applied ✓")
         except Exception as exc:
             self._on_error(exc)
 
@@ -3157,124 +5595,318 @@ class LightingPage(QWidget):
 
     def _apply_kbd_led(self) -> None:
         try:
-            self.adapter.set_kbd_backlight_brightness(self.sld_led_bright.value(), self._leds_path)
+            max_b = max(1, self.sld_led_bright.maximum())
+            pct = round((self.sld_led_bright.value() / max_b) * 100)
+            self.adapter.set_kbd_backlight_brightness(max(0, min(100, pct)), self._leds_path)
+            self._flash_status("Brightness updated ✓")
         except Exception as exc:
             self._on_error(exc)
 
     def _apply_kbd_led_pct(self, pct: int) -> None:
-        self.sld_led_bright.setValue(round((pct / 100.0) * self.sld_led_bright.maximum()))
-        self._apply_kbd_led()
-
-    def _apply_rgb(self) -> None:
+        max_b = max(1, self.sld_led_bright.maximum())
+        self.sld_led_bright.setValue(round((pct / 100.0) * max_b))
         try:
-            mode = self.cmb_mode.currentData()
+            self.adapter.set_kbd_backlight_brightness(max(0, min(100, int(pct))), self._leds_path)
+            self._flash_status("Brightness updated ✓")
+        except Exception as exc:
+            self._on_error(exc)
+
+    def _flash_status(self, msg: str) -> None:
+        self.lbl_apply_status.setText(msg)
+        QTimer.singleShot(2000, lambda: self.lbl_apply_status.setText("") if self.lbl_apply_status.text() == msg else None)
+
+    def _apply_rgb(self, show_feedback: bool = True) -> None:
+        try:
+            mode = self.cmb_mode.currentData() or "static"
             br = self.sld_bright.value()
             if mode == "static" and self._snap and self._snap.keyboard_mode in ("4zone", "3zone"):
                 self.adapter.set_rgb_zones(self.zone_colors, brightness=br)
             elif mode == "static" and self._snap and self._snap.perkey_rgb:
                 self.adapter.set_perkey_rgb(fill_rgb=self.perkey_paint_color, brightness=br)
-            elif mode == "off" and self._snap and self._snap.perkey_rgb and not self._snap.has_kbd_rgb:
+            elif mode == "off" and self._snap and self._snap.perkey_rgb:
                 self.adapter.set_perkey_rgb(clear=True)
             else:
+                rgb_to_send = self.perkey_paint_color if (self._snap and self._snap.perkey_rgb) else self._effect_color
                 self.adapter.set_rgb_effect(
                     mode,
                     speed=self.sld_speed.value(),
                     brightness=br,
-                    direction=self.cmb_dir.currentData(),
-                    rgb=self.perkey_paint_color if (self._snap and self._snap.perkey_rgb) else self.zone_colors[0],
+                    direction=self.cmb_dir.currentData() or "rtl",
+                    rgb=rgb_to_send,
                 )
+            if show_feedback:
+                self._flash_status("Applied to keyboard ✓")
         except Exception as exc:
             self._on_error(exc)
 
     def _apply_lightbar(self) -> None:
         try:
-            zones = self.lightbar_zones if self.chk_lb_zones.isChecked() else None
+            mode = self.cmb_lb_mode.currentData() or "static"
+            zones = self.lightbar_zones if (mode == "static" and self.chk_lb_zones.isChecked()) else None
             self.adapter.set_lightbar(
-                self.cmb_lb_mode.currentData(),
+                mode,
                 rgb=self.lightbar_color,
                 speed=self.sld_lb_speed.value(),
                 brightness=self.sld_lb_bright.value(),
                 direction=self.cmb_lb_dir.currentData(),
                 zones=zones,
             )
+            self._flash_status("Lightbar updated ✓")
         except Exception as exc:
             self._on_error(exc)
 
     def _reload_presets(self) -> None:
+        cur = self.cmb_presets.currentData()
+        self.cmb_presets.blockSignals(True)
         self.cmb_presets.clear()
         presets = self.adapter.load_presets()
         if not presets:
-            self.cmb_presets.addItem("No saved presets", "")
+            self.cmb_presets.addItem("Saved presets...", "")
+            self.cmb_presets.setEnabled(False)
+            self.btn_delete_preset.setEnabled(False)
         else:
+            self.cmb_presets.setEnabled(True)
+            self.cmb_presets.addItem("Saved presets...", "")
             for name in sorted(presets):
                 self.cmb_presets.addItem(name, name)
+            idx = self.cmb_presets.findData(cur)
+            if idx >= 0:
+                self.cmb_presets.setCurrentIndex(idx)
+            self.btn_delete_preset.setEnabled(bool(self.cmb_presets.currentData()))
+        self.cmb_presets.blockSignals(False)
 
     def _save_preset(self) -> None:
         name, ok = QInputDialog.getText(self, "Save Lighting Preset", "Preset name:")
-        if not ok or not name.strip():
+        clean = name.strip() if ok else ""
+        if not clean:
             return
+        existing = self.adapter.load_presets()
+        if clean in existing:
+            reply = QMessageBox.question(
+                self,
+                "Overwrite Preset",
+                f"A preset named '{clean}' already exists. Overwrite it?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return
         data: Dict[str, Any] = {
             "mode": self.cmb_mode.currentData(),
             "direction": self.cmb_dir.currentData(),
             "brightness": self.sld_bright.value(),
             "speed": self.sld_speed.value(),
             "zones": [list(c) for c in self.zone_colors],
+            "effect_color": list(self._effect_color),
         }
         if self._snap and self._snap.perkey_rgb:
             data["perkey_colors"] = [list(c) for c in self.perkey_widget.colors]
         try:
-            self.adapter.save_preset(name.strip(), data)
+            self.adapter.save_preset(clean, data)
             self._reload_presets()
+            self._flash_status(f"Saved '{clean}' ✓")
         except Exception as exc:
             self._on_error(exc)
 
+    def _delete_preset(self) -> None:
+        name = self.cmb_presets.currentData()
+        if not name:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Delete Preset",
+            f"Delete saved preset '{name}'?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        try:
+            self.adapter.delete_preset(str(name))
+            self._reload_presets()
+            self._flash_status(f"Deleted '{name}' ✓")
+        except Exception as exc:
+            self._on_error(exc)
+
+    def _safe_rgb(self, val: Any) -> Optional[RGBTuple]:
+        if isinstance(val, (list, tuple)) and len(val) == 3:
+            try:
+                return _clamp_rgb(val)
+            except (TypeError, ValueError):
+                return None
+        return None
+
     def _load_preset(self) -> None:
         name = self.cmb_presets.currentData()
+        self.btn_delete_preset.setEnabled(bool(name))
         if not name:
             return
         presets = self.adapter.load_presets()
         p = presets.get(name)
         if not isinstance(p, dict):
             return
-        idx = self.cmb_mode.findData(p.get("mode", "static"))
+        self._user_dirty = True
+        # Suppress Auto-Apply timer while populating controls to prevent duplicate writes
+        prev_timer = self._auto_apply_timer.isActive()
+        self._auto_apply_timer.stop()
+
+        mode = str(p.get("mode", "static"))
+        idx = self.cmb_mode.findData(mode)
         if idx >= 0:
+            self.cmb_mode.blockSignals(True)
             self.cmb_mode.setCurrentIndex(idx)
-        d_idx = self.cmb_dir.findData(p.get("direction", "rtl"))
+            self.cmb_mode.blockSignals(False)
+        d_idx = self.cmb_dir.findData(str(p.get("direction", "rtl")))
         if d_idx >= 0:
+            self.cmb_dir.blockSignals(True)
             self.cmb_dir.setCurrentIndex(d_idx)
-        self.sld_bright.setValue(int(p.get("brightness", 100)))
-        self.sld_speed.setValue(int(p.get("speed", 5)))
-        zones = p.get("zones")
-        if isinstance(zones, list) and len(zones) == 4:
-            self.zone_colors = [_clamp_rgb(z) for z in zones]
-            self._refresh_swatches()
+            self.cmb_dir.blockSignals(False)
+
+        try:
+            br = max(0, min(100, int(p.get("brightness", 100))))
+        except (TypeError, ValueError):
+            br = 100
+        try:
+            sp = max(0, min(9, int(p.get("speed", 5))))
+        except (TypeError, ValueError):
+            sp = 5
+
+        self.sld_bright.blockSignals(True)
+        self.sld_bright.setValue(br)
+        self.sld_bright.blockSignals(False)
+        self.lbl_bright.setText("Off" if br == 0 else f"{br}%")
+
+        self.sld_speed.blockSignals(True)
+        self.sld_speed.setValue(sp)
+        self.sld_speed.blockSignals(False)
+        self.lbl_speed.setText(self._speed_label(sp))
+
+        ec = self._safe_rgb(p.get("effect_color"))
+        if ec is not None:
+            self._effect_color = ec
+
+        raw_zones = p.get("zones")
+        if isinstance(raw_zones, list) and len(raw_zones) == 4:
+            parsed_zones = [self._safe_rgb(z) for z in raw_zones]
+            if all(z is not None for z in parsed_zones):
+                self.zone_colors = [z for z in parsed_zones if z is not None]
+                all_same = len(set(self.zone_colors)) == 1
+                self._zone_mode_custom = not all_same
+                self.btn_mode_whole.setChecked(all_same)
+                self.btn_mode_byzone.setChecked(not all_same)
+                self.chk_sync.blockSignals(True)
+                self.chk_sync.setChecked(all_same)
+                self.chk_sync.blockSignals(False)
+
+        self._sync_rgb_ui_state()
+        if prev_timer:
+            self._auto_apply_timer.stop()
+
         pk = p.get("perkey_colors")
         if isinstance(pk, list) and len(pk) == 126 and self._snap and self._snap.perkey_rgb:
-            self.perkey_widget.colors = [_clamp_rgb(c) for c in pk]
-            self.perkey_widget.refresh_colors()
-            self._apply_perkey_matrix()
+            parsed_pk = [self._safe_rgb(c) for c in pk]
+            if all(c is not None for c in parsed_pk):
+                self.perkey_widget.colors = [c for c in parsed_pk if c is not None]
+                self.perkey_widget.refresh_colors()
+                if self._snap.perkey_hid_writable or self._snap.daemon_connected:
+                    self._apply_perkey_matrix()
+                return
+        if self._snap and self._snap.writable:
+            self._apply_rgb(show_feedback=True)
         else:
-            self._apply_rgb()
+            self._flash_status(f"Loaded '{name}' (read-only preview)")
+
+    def _sync_from_live_hw(self, snap: GuiSnapshot) -> None:
+        """Seed initial UI controls from the laptop's real current RGB state once on startup."""
+        if self._hw_synced or self._user_dirty:
+            return
+        if not (snap.current_rgb_mode or snap.current_rgb_zones):
+            return
+        self._hw_synced = True
+        if snap.current_rgb_zones and len(snap.current_rgb_zones) == 4:
+            self.zone_colors = [_clamp_rgb(z) for z in snap.current_rgb_zones]
+            all_same = len(set(self.zone_colors)) == 1
+            self._zone_mode_custom = not all_same
+            self.btn_mode_whole.setChecked(all_same)
+            self.btn_mode_byzone.setChecked(not all_same)
+            self.chk_sync.blockSignals(True)
+            self.chk_sync.setChecked(all_same)
+            self.chk_sync.blockSignals(False)
+            self._effect_color = self.zone_colors[0]
+        cur_mode = snap.current_rgb_mode or "static"
+        uses_col = bool(EFFECT_METADATA.get(cur_mode, {}).get("uses_color", True))
+        if snap.current_rgb_color and cur_mode != "static" and cur_mode != "off" and uses_col:
+            rgb_c = _clamp_rgb(snap.current_rgb_color)
+            if rgb_c != (0, 0, 0):
+                self._effect_color = rgb_c
+        if snap.current_rgb_mode:
+            idx = self.cmb_mode.findData(snap.current_rgb_mode)
+            if idx >= 0:
+                self.cmb_mode.blockSignals(True)
+                self.cmb_mode.setCurrentIndex(idx)
+                self.cmb_mode.blockSignals(False)
+        if snap.current_rgb_brightness is not None:
+            self.sld_bright.blockSignals(True)
+            self.sld_bright.setValue(int(snap.current_rgb_brightness))
+            self.sld_bright.blockSignals(False)
+            self.lbl_bright.setText("Off" if snap.current_rgb_brightness == 0 else f"{snap.current_rgb_brightness}%")
+        if snap.current_rgb_speed is not None:
+            self.sld_speed.blockSignals(True)
+            self.sld_speed.setValue(int(snap.current_rgb_speed))
+            self.sld_speed.blockSignals(False)
+            self.lbl_speed.setText(self._speed_label(int(snap.current_rgb_speed)))
+        if snap.current_rgb_direction:
+            d_idx = self.cmb_dir.findData(snap.current_rgb_direction)
+            if d_idx >= 0:
+                self.cmb_dir.blockSignals(True)
+                self.cmb_dir.setCurrentIndex(d_idx)
+                self.cmb_dir.blockSignals(False)
+        self._sync_rgb_ui_state()
+
+    def set_accent(self, hex_color: str) -> None:
+        self._accent = hex_color
+        self.chk_auto_apply.set_accent(hex_color)
+        self.kbd_preview.set_accent(hex_color)
+        for card in (self.kbd_led_card, self.no_lighting_card, self.preview_card, self.rgb_card, self.perkey_card, self.lb_card):
+            card.set_accent(hex_color)
+        for tile in self._effect_tiles.values():
+            tile.set_accent(hex_color)
+        surf = _get_surface()
+        self.lbl_color_note.setStyleSheet(
+            f"background-color: {surf['tile']}; border: 1px solid {surf['border']}; border-radius: 6px; "
+            f"padding: 9px 12px; color: {_TEXT_MUTED}; font-size: 8.75pt;"
+        )
+        self._lighting_divider.setStyleSheet(f"background-color: {surf['border']};")
+        self._refresh_swatches()
+        self._refresh_perkey_paint_swatch()
+        self._refresh_lb_swatch()
 
     def update_state(self, snap: GuiSnapshot) -> None:
         self._snap = snap
         self._leds_path = snap.leds_path
 
         kbd_mode_txt = KEYBOARD_MODE_LABELS.get(snap.keyboard_mode, snap.keyboard_mode)
-        summary_lines = [
-            f"Keyboard Lighting: {kbd_mode_txt}"
-            + (f"  •  Lightbar: {snap.lightbar_transport}" if snap.has_lightbar else "")
-            + ("  •  MagKey" if snap.has_magkey else "")
-        ]
-        if snap.lighting_devices:
-            for d in snap.lighting_devices:
-                vp = f" [{d.vid_pid}]" if d.vid_pid else ""
-                summary_lines.append(f"{d.label}{vp}  •  transport={d.transport}  •  role={d.role}")
-        elif not snap.leds_path:
-            summary_lines.append("No WMI/USB RGB lighting controller detected on this host.")
-        self.lbl_devices.setText("\n".join(summary_lines))
+        badge_parts = [kbd_mode_txt.upper()]
+        if snap.has_lightbar:
+            badge_parts.append("LIGHTBAR")
+        if snap.has_magkey:
+            badge_parts.append("MAGKEY")
+        self.lbl_hw_badge.setText("  •  ".join(badge_parts))
+        self.lbl_devices.setText(kbd_mode_txt)
 
-        # Populate effects dropdown dynamically from detected controller capabilities
+        show_rgb_card = snap.keyboard_mode in ("per_key", "4zone", "3zone") or snap.has_kbd_rgb
+        show_mono_led = (not show_rgb_card) and bool(snap.leds_path and snap.kbd_backlight_brightness is not None)
+        no_lighting = (not show_rgb_card) and (not show_mono_led) and (not snap.perkey_rgb) and (not snap.has_lightbar)
+        self.no_lighting_card.setVisible(no_lighting)
+
+        if no_lighting:
+            self.lbl_lighting_sub.setText("No configurable lighting hardware was detected on this laptop.")
+        elif snap.keyboard_mode in ("mono", "none") and not snap.has_kbd_rgb:
+            self.lbl_lighting_sub.setText("Adjust your keyboard backlight brightness.")
+        else:
+            self.lbl_lighting_sub.setText("Pick an effect, choose your colors, and see it live before applying.")
+
+        # Populate effects dynamically from detected controller capabilities
         eff_list = tuple(snap.supported_effects or (["off", *RGB_MODES.keys()] if snap.has_kbd_rgb else []))
         if eff_list and eff_list != self._rendered_effects_sig:
             cur_eff = self.cmb_mode.currentData()
@@ -3287,55 +5919,87 @@ class LightingPage(QWidget):
                 self.cmb_mode.setCurrentIndex(idx)
             self.cmb_mode.blockSignals(False)
             self._rendered_effects_sig = eff_list
+            self._rebuild_effect_tiles(eff_list)
             self._sync_rgb_ui_state()
 
+        # Sync real current hardware RGB state once on initial load
+        self._sync_from_live_hw(snap)
+
         show_rgb_card = snap.keyboard_mode in ("per_key", "4zone", "3zone") or snap.has_kbd_rgb
-        self.rgb_card.setVisible(show_rgb_card)
         is_zoned = snap.keyboard_mode in ("4zone", "3zone")
-        self.zones_widget.setVisible(is_zoned)
-        self.chk_sync.setVisible(is_zoned)
+        if is_zoned and snap.zone_count > 0:
+            self._selected_zone = min(self._selected_zone, snap.zone_count - 1)
+        self.preview_card.setVisible(is_zoned and show_rgb_card)
+        self.rgb_card.setVisible(show_rgb_card)
+        if not is_zoned:
+            self.zones_widget.setVisible(False)
+            self.chk_sync.setVisible(False)
+        else:
+            self._sync_rgb_ui_state()
         if is_zoned and len(self.zone_btns) == 4:
             self.zone_btns[3].setVisible(snap.zone_count != 3)
         self.btn_apply_rgb.setEnabled(snap.writable)
+
+        # Hide mono-only duplicate brightness card on RGB laptops!
+        if show_mono_led:
+            max_b = max(1, snap.kbd_backlight_max or 100)
+            self.sld_led_bright.blockSignals(True)
+            self.sld_led_bright.setRange(0, max_b)
+            self.sld_led_bright.setValue(snap.kbd_backlight_brightness or 0)
+            self.sld_led_bright.blockSignals(False)
+            self.lbl_led_bright.setText(f"{snap.kbd_backlight_brightness}/{max_b}")
+            can_led = bool(snap.leds_writable or snap.daemon_connected)
+            self.sld_led_bright.setEnabled(can_led)
+            self.btn_apply_led.setEnabled(can_led)
+            for qb in self._led_quick_btns:
+                qb.setEnabled(can_led)
+            self.kbd_led_card.show()
+        else:
+            self.kbd_led_card.hide()
 
         # Per-Key RGB Editor tab only when machine supports per-key RGB
         self.lighting_tabs.setTabVisible(self._perkey_tab_idx, snap.perkey_rgb)
         self.perkey_card.setVisible(snap.perkey_rgb)
         if snap.perkey_rgb:
-            if snap.perkey_hid_ready:
-                self.lbl_perkey_status.setText("Per-Key USB HID controller ready. Click keys or use group tools, then Apply.")
+            can_pk = bool(snap.perkey_hid_writable or snap.daemon_connected)
+            if can_pk:
+                self.lbl_perkey_status.setText("Click keys or use group buttons to paint, then click Apply Per-Key Matrix.")
+            elif snap.perkey_hid_ready:
+                self.lbl_perkey_status.setText(
+                    "Sunrex (05AF) Per-Key interface detected, but not writable yet. Start predatorsensed or check udev rules."
+                )
             else:
                 self.lbl_perkey_status.setText(
                     "Model supports Per-Key RGB, but no Sunrex (05AF) /dev/hidraw* interface is accessible yet."
                 )
-            self.btn_apply_perkey.setEnabled(snap.writable or snap.perkey_hid_ready)
+            self.btn_apply_perkey.setEnabled(can_pk)
 
         # Lightbar tab only when machine has EC or USB lightbar
         lb_eff_list = tuple(snap.supported_lightbar_effects or (["off", *RGB_MODES.keys()] if snap.has_lightbar else []))
         if lb_eff_list and lb_eff_list != self._rendered_lb_effects_sig:
             cur_lb = self.cmb_lb_mode.currentData()
+            self.cmb_lb_mode.blockSignals(True)
             self.cmb_lb_mode.clear()
             for eff in lb_eff_list:
                 self.cmb_lb_mode.addItem(eff.replace("_", " ").title(), eff)
             idx = self.cmb_lb_mode.findData(cur_lb)
             if idx >= 0:
                 self.cmb_lb_mode.setCurrentIndex(idx)
+            self.cmb_lb_mode.blockSignals(False)
             self._rendered_lb_effects_sig = lb_eff_list
         self.lighting_tabs.setTabVisible(self._lightbar_tab_idx, snap.has_lightbar)
         self.lb_card.setVisible(snap.has_lightbar)
-        self.btn_apply_lb.setEnabled(snap.writable)
+        self.btn_apply_lb.setEnabled(bool(snap.lightbar_writable or snap.writable))
 
-        # Mono sysfs keyboard backlight slider
-        if snap.leds_path and snap.kbd_backlight_brightness is not None:
-            self.sld_led_bright.blockSignals(True)
-            self.sld_led_bright.setRange(0, snap.kbd_backlight_max)
-            self.sld_led_bright.setValue(snap.kbd_backlight_brightness)
-            self.sld_led_bright.blockSignals(False)
-            self.lbl_led_bright.setText(f"{snap.kbd_backlight_brightness}/{snap.kbd_backlight_max}")
-            self.kbd_led_card.show()
+        # Hide outer tab bar completely when only 1 tab is visible
+        visible_tabs = sum(1 for i in range(self.lighting_tabs.count()) if self.lighting_tabs.isTabVisible(i))
+        self.lighting_tabs.tabBar().setVisible(visible_tabs > 1)
+        if visible_tabs <= 1:
+            self.lighting_tabs.setStyleSheet("QTabWidget::pane { border: none; background: transparent; padding: 0; }")
         else:
-            self.kbd_led_card.hide()
+            self.lighting_tabs.setStyleSheet("")
 
+        self._refresh_preview()
 
 class SystemSettingsPage(QWidget):
     """System Settings page dynamically driven by machine-detected utilities & GPU MUX."""
@@ -3358,10 +6022,13 @@ class SystemSettingsPage(QWidget):
         self._enum_combos: Dict[str, QComboBox] = {}
         self._enum_apply_btns: Dict[str, QPushButton] = {}
         self._enum_rows: Dict[str, QFrame] = {}
+        self._enum_dirty: Dict[str, bool] = {}
+        self._gpu_mode_dirty: bool = False
+        self._accent = SERIES_ACCENTS["predator"]["accent"]
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(16)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(22, 18, 22, 18)
+        self._root_layout.setSpacing(14)
 
         hdr_row = QHBoxLayout()
         hdr = QVBoxLayout()
@@ -3370,15 +6037,15 @@ class SystemSettingsPage(QWidget):
         title.setObjectName("PageTitle")
         self.lbl_settings_sub = QLabel("Automatically showing utilities supported by this laptop.")
         self.lbl_settings_sub.setObjectName("MutedText")
+        self.lbl_settings_sub.setWordWrap(True)
         hdr.addWidget(title)
         hdr.addWidget(self.lbl_settings_sub)
-        hdr_row.addLayout(hdr)
-        hdr_row.addStretch()
-        root.addLayout(hdr_row)
+        hdr_row.addLayout(hdr, 1)
+        self._root_layout.addLayout(hdr_row)
 
         self.settings_tabs = QTabWidget()
         _wire_tab_fade(self.settings_tabs)
-        root.addWidget(self.settings_tabs, 1)
+        self._root_layout.addWidget(self.settings_tabs, 1)
 
         # Tab 0: Hardware & GPU
         self.tab_hw_settings = QWidget()
@@ -3393,11 +6060,12 @@ class SystemSettingsPage(QWidget):
             row = QFrame()
             row.setObjectName("MetricTile")
             r_lay = QHBoxLayout(row)
-            r_lay.setContentsMargins(14, 10, 14, 10)
+            r_lay.setContentsMargins(14, 11, 14, 11)
             txt = QVBoxLayout()
-            txt.setSpacing(2)
+            txt.setSpacing(3)
             l_title = QLabel(label)
             l_title.setStyleSheet("font-weight: 600;")
+            l_title.setMinimumHeight(20)
             l_desc = QLabel(desc)
             l_desc.setObjectName("MutedText")
             l_desc.setWordWrap(True)
@@ -3411,6 +6079,7 @@ class SystemSettingsPage(QWidget):
                 cmb.addItem("Boot Sound + Logo", 1)
                 cmb.addItem("Mode 2", 2)
                 cmb.addItem("Mode 3", 3)
+                cmb.activated.connect(lambda _idx, k=key: self._enum_dirty.__setitem__(k, True))
                 btn = QPushButton("Apply")
                 btn.clicked.connect(lambda _c=False, k=key, c=cmb: self._emit_enum(k, c))
                 r_lay.addWidget(cmb)
@@ -3418,6 +6087,7 @@ class SystemSettingsPage(QWidget):
                 self._enum_combos[key] = cmb
                 self._enum_apply_btns[key] = btn
                 self._enum_rows[key] = row
+                self._enum_dirty[key] = False
             else:
                 chk = AnimatedToggle()
                 chk.toggled.connect(lambda checked, k=key: self._on_toggle(k, checked))
@@ -3430,6 +6100,7 @@ class SystemSettingsPage(QWidget):
 
         self.lbl_no_toggles = QLabel("No extra laptop hardware toggles are available on this model.")
         self.lbl_no_toggles.setObjectName("MutedText")
+        self.lbl_no_toggles.setWordWrap(True)
         self.toggles_card.vbox.addLayout(self.toggles_layout)
         self.toggles_card.vbox.addWidget(self.lbl_no_toggles)
         hw_lay.addWidget(self.toggles_card)
@@ -3440,12 +6111,17 @@ class SystemSettingsPage(QWidget):
         self.cmb_gpu_mode = QComboBox()
         for val, lbl in GPU_MODE_CHOICES:
             self.cmb_gpu_mode.addItem(lbl, val)
+        self.cmb_gpu_mode.activated.connect(lambda _idx: setattr(self, "_gpu_mode_dirty", True))
         self.btn_apply_gpu = QPushButton("Apply GPU Mode")
         self.btn_apply_gpu.setObjectName("PrimaryBtn")
-        self.btn_apply_gpu.clicked.connect(lambda: self._on_gpu_mode(int(self.cmb_gpu_mode.currentData())))
+        self.btn_apply_gpu.clicked.connect(self._emit_gpu_mode)
         g_row.addWidget(self.cmb_gpu_mode, 1)
         g_row.addWidget(self.btn_apply_gpu)
         self.gpu_card.vbox.addLayout(g_row)
+        self.lbl_gpu_reboot_note = QLabel("Reboot required for graphics mode changes to take effect.")
+        self.lbl_gpu_reboot_note.setObjectName("MutedText")
+        self.lbl_gpu_reboot_note.setWordWrap(True)
+        self.gpu_card.vbox.addWidget(self.lbl_gpu_reboot_note)
         self.gpu_card.hide()
         hw_lay.addWidget(self.gpu_card)
         hw_lay.addStretch()
@@ -3455,6 +6131,7 @@ class SystemSettingsPage(QWidget):
         self.btn_customize_layout, self.btn_reset_layout = _wire_card_reorder(
             "settings", hw_lay, self._reorder_cards, ["toggles", "gpu"], hdr_row
         )
+        self.settings_tabs.currentChanged.connect(self._sync_reorder_visibility)
 
         # Tab 1: Desktop & Hotkeys
         self.tab_desktop = QWidget()
@@ -3574,6 +6251,7 @@ class SystemSettingsPage(QWidget):
             self._accent_btns.append(pb)
             acc_grid.addWidget(pb, idx // 4, idx % 4)
         self.btn_custom_accent = QPushButton("Custom Color...")
+        self.btn_custom_accent.setCheckable(True)
         self.btn_custom_accent.clicked.connect(self._pick_custom_accent)
         acc_grid.addWidget(self.btn_custom_accent, len(ACCENT_PRESETS) // 4, len(ACCENT_PRESETS) % 4)
         self.appearance_card.vbox.addLayout(acc_grid)
@@ -3615,6 +6293,7 @@ class SystemSettingsPage(QWidget):
         an_t.setStyleSheet("font-weight: 600;")
         an_d = QLabel("Enable smooth page fade-ins, radial gauge sweeps, and toggle transitions.")
         an_d.setObjectName("MutedText")
+        an_d.setWordWrap(True)
         an_txt.addWidget(an_t)
         an_txt.addWidget(an_d)
         an_lay.addLayout(an_txt, 1)
@@ -3636,11 +6315,46 @@ class SystemSettingsPage(QWidget):
         self.settings_tabs.addTab(self.tab_appearance, "Appearance")
         self._sync_appearance_controls()
 
+    def _sync_reorder_visibility(self, tab_idx: int) -> None:
+        is_first = tab_idx == 0
+        self.btn_customize_layout.setVisible(is_first)
+        self.btn_reset_layout.setVisible(is_first and self.btn_customize_layout.isChecked())
+
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self._root_layout.setContentsMargins(dt["page_mx"], dt["page_my"], dt["page_mx"], dt["page_my"])
+        self._root_layout.setSpacing(dt["page_gap"])
+        for card in (self.toggles_card, self.gpu_card, self.hotkey_card, self.appearance_card):
+            card.apply_density(density)
+
+    def set_accent(self, accent: str) -> None:
+        self._accent = accent
+        for card in (self.toggles_card, self.gpu_card, self.hotkey_card, self.appearance_card):
+            card.set_accent(accent)
+        for chk in self._checkboxes.values():
+            chk.set_accent(accent)
+        self.chk_predator_key.set_accent(accent)
+        self.chk_minimize_tray.set_accent(accent)
+        self.chk_login_autostart.set_accent(accent)
+        self.chk_ui_animations.set_accent(accent)
+
     def _sync_appearance_controls(self) -> None:
         prefs = load_ui_prefs()
         cur_acc = prefs.get("accent_color")
+        matched_preset = False
         for idx, (_pname, phex) in enumerate(ACCENT_PRESETS):
-            self._accent_btns[idx].setChecked(phex == cur_acc)
+            is_match = (phex == cur_acc)
+            self._accent_btns[idx].setChecked(is_match)
+            if is_match:
+                matched_preset = True
+        if cur_acc and not matched_preset and QColor(cur_acc).isValid():
+            self.btn_custom_accent.setChecked(True)
+            self.btn_custom_accent.setText(f"Custom ({cur_acc.upper()})")
+            self.btn_custom_accent.setStyleSheet(f"border-left: 4px solid {cur_acc}; padding: 5px 10px;")
+        else:
+            self.btn_custom_accent.setChecked(False)
+            self.btn_custom_accent.setText("Custom Color...")
+            self.btn_custom_accent.setStyleSheet("")
 
     def _set_accent_pref(self, hex_col: Optional[str]) -> None:
         prefs = load_ui_prefs()
@@ -3652,10 +6366,12 @@ class SystemSettingsPage(QWidget):
 
     def _pick_custom_accent(self) -> None:
         prefs = load_ui_prefs()
-        init = QColor(prefs.get("accent_color") or "#00C8EC")
+        init = QColor(prefs.get("accent_color") or SERIES_ACCENTS["predator"]["accent"])
         c = QColorDialog.getColor(init, self, "Choose PredatorSense Accent Color")
         if c.isValid():
             self._set_accent_pref(c.name().upper())
+        else:
+            self._sync_appearance_controls()
 
     def _on_surface_changed(self) -> None:
         prefs = load_ui_prefs()
@@ -3722,10 +6438,18 @@ class SystemSettingsPage(QWidget):
 
     def _emit_enum(self, key: str, cmb: QComboBox) -> None:
         val = cmb.currentData()
+        self._enum_dirty[key] = False
         if self._on_setting_value is not None:
             self._on_setting_value(key, val)
         else:
             self._on_toggle(key, bool(val))
+
+    def _emit_gpu_mode(self) -> None:
+        data = self.cmb_gpu_mode.currentData()
+        if data is None:
+            return
+        self._gpu_mode_dirty = False
+        self._on_gpu_mode(int(data))
 
     def update_state(self, snap: GuiSnapshot) -> None:
         any_visible = False
@@ -3743,17 +6467,25 @@ class SystemSettingsPage(QWidget):
                         sig = [(int(o["value"]), str(o["label"])) for o in opts if isinstance(o, dict) and "value" in o]
                         cur_sig = [(int(cmb.itemData(i)), cmb.itemText(i)) for i in range(cmb.count())]
                         if sig != cur_sig:
+                            prev_data = cmb.currentData()
                             cmb.blockSignals(True)
                             cmb.clear()
                             for v, l in sig:
                                 cmb.addItem(l, v)
+                            if self._enum_dirty.get(key) and prev_data is not None:
+                                pidx = cmb.findData(prev_data)
+                                if pidx >= 0:
+                                    cmb.setCurrentIndex(pidx)
                             cmb.blockSignals(False)
                     raw_val = snap.setting_values.get(key, snap.toggle_states.get(key))
-                    if raw_val is not None:
+                    popup_open = cmb.view() is not None and cmb.view().isVisible()
+                    if raw_val is not None and not self._enum_dirty.get(key) and not cmb.hasFocus() and not popup_open:
                         int_val = int(raw_val) if not isinstance(raw_val, bool) else (1 if raw_val else 0)
                         idx = cmb.findData(int_val)
-                        if idx >= 0:
+                        if idx >= 0 and cmb.currentIndex() != idx:
+                            cmb.blockSignals(True)
                             cmb.setCurrentIndex(idx)
+                            cmb.blockSignals(False)
                     cmb.setEnabled(can_write)
                     self._enum_apply_btns[key].setEnabled(can_write)
             elif key in self._toggle_rows:
@@ -3767,9 +6499,11 @@ class SystemSettingsPage(QWidget):
                     chk.setEnabled(can_write)
                     chk.blockSignals(False)
 
-        self.lbl_no_toggles.setVisible(not any_visible)
+        has_any_setting = any_visible or snap.gpu_mode_supported
+        self.lbl_no_toggles.setVisible(not any_visible and not snap.gpu_mode_supported)
+        self.toggles_card.setVisible(any_visible or not snap.gpu_mode_supported)
         self.lbl_settings_sub.setText(
-            f"Showing utilities detected on {snap.product_name}." if any_visible else "No optional machine utilities detected."
+            f"Showing utilities detected on {snap.product_name}." if has_any_setting else "No optional machine utilities detected."
         )
 
         gpu_meta = snap.utilities.get("gpu_mode") or {}
@@ -3780,30 +6514,46 @@ class SystemSettingsPage(QWidget):
                 sig = [(int(o["value"]), str(o["label"])) for o in opts if isinstance(o, dict) and "value" in o]
                 cur_sig = [(int(self.cmb_gpu_mode.itemData(i)), self.cmb_gpu_mode.itemText(i)) for i in range(self.cmb_gpu_mode.count())]
                 if sig != cur_sig:
+                    prev_data = self.cmb_gpu_mode.currentData()
+                    self.cmb_gpu_mode.blockSignals(True)
                     self.cmb_gpu_mode.clear()
                     for v, l in sig:
                         self.cmb_gpu_mode.addItem(l, v)
-            if snap.gpu_mode is not None:
+                    if self._gpu_mode_dirty and prev_data is not None:
+                        pidx = self.cmb_gpu_mode.findData(prev_data)
+                        if pidx >= 0:
+                            self.cmb_gpu_mode.setCurrentIndex(pidx)
+                    self.cmb_gpu_mode.blockSignals(False)
+            gpu_popup_open = self.cmb_gpu_mode.view() is not None and self.cmb_gpu_mode.view().isVisible()
+            if snap.gpu_mode is not None and not self._gpu_mode_dirty and not self.cmb_gpu_mode.hasFocus() and not gpu_popup_open:
                 idx = self.cmb_gpu_mode.findData(snap.gpu_mode)
-                if idx >= 0:
+                if idx >= 0 and self.cmb_gpu_mode.currentIndex() != idx:
+                    self.cmb_gpu_mode.blockSignals(True)
                     self.cmb_gpu_mode.setCurrentIndex(idx)
-            self.btn_apply_gpu.setEnabled(snap.writable or bool(gpu_meta.get("writable", False)))
+                    self.cmb_gpu_mode.blockSignals(False)
+            can_gpu = snap.writable or bool(gpu_meta.get("writable", False))
+            self.cmb_gpu_mode.setEnabled(can_gpu)
+            self.btn_apply_gpu.setEnabled(can_gpu)
         else:
             self.gpu_card.hide()
 
 
 class DiagnosticsPage(QWidget):
-    """Redesigned Diagnostics page with Identity/Serial hero card, health pills, permission badges, and export."""
+    """Diagnostics page with Identity/Serial hero card, health pills, permission badges, and export."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._last_report = ""
         self._serial_text = ""
         self._snid_text = ""
+        self._rendered_ident_sig: Optional[Tuple[Tuple[str, str], ...]] = None
+        self._rendered_perm_sig: Optional[str] = None
+        self._rendered_diag_sig: Optional[Tuple[Tuple[str, str], ...]] = None
+        self._accent = SERIES_ACCENTS["predator"]["accent"]
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(16)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(22, 18, 22, 18)
+        self._root_layout.setSpacing(14)
 
         hdr = QHBoxLayout()
         hdr_txt = QVBoxLayout()
@@ -3812,19 +6562,21 @@ class DiagnosticsPage(QWidget):
         title.setObjectName("PageTitle")
         sub = QLabel("Laptop identity, service health, and exportable technical details.")
         sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
         hdr_txt.addWidget(title)
         hdr_txt.addWidget(sub)
-        hdr.addLayout(hdr_txt)
-        hdr.addStretch()
+        hdr.addLayout(hdr_txt, 1)
 
         self.btn_export = QPushButton("Export Report")
+        self.btn_export.setEnabled(False)
         self.btn_export.clicked.connect(self._export_report)
         self.btn_copy = QPushButton("Copy Report")
         self.btn_copy.setObjectName("PrimaryBtn")
+        self.btn_copy.setEnabled(False)
         self.btn_copy.clicked.connect(self._copy_report)
         hdr.addWidget(self.btn_export)
         hdr.addWidget(self.btn_copy)
-        root.addLayout(hdr)
+        self._root_layout.addLayout(hdr)
 
         # Color-coded Health Indicators Strip
         self.health_row = QHBoxLayout()
@@ -3842,20 +6594,20 @@ class DiagnosticsPage(QWidget):
             p_lay.setContentsMargins(12, 8, 12, 8)
             p_lay.setSpacing(8)
             dot = QLabel("●")
-            dot.setStyleSheet("font-size: 10px; color: #71717A;")
+            dot.setStyleSheet(f"font-size: 8pt; color: {_TEXT_DISABLED};")
             txt_col = QVBoxLayout()
             txt_col.setSpacing(1)
             k_lbl = QLabel(title_txt.upper())
-            k_lbl.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: #B0BAC5;")
+            k_lbl.setStyleSheet(f"font-size: 7.5pt; font-weight: 700; letter-spacing: 0.4px; color: {_TEXT_MUTED};")
             v_lbl = QLabel("--")
-            v_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 700;")
+            v_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; font-size: 8.75pt; font-weight: 700;")
             txt_col.addWidget(k_lbl)
             txt_col.addWidget(v_lbl)
             p_lay.addWidget(dot)
             p_lay.addLayout(txt_col, 1)
             self.health_row.addWidget(pill, 1)
             self._health_pills[key] = (pill, dot, v_lbl)
-        root.addLayout(self.health_row)
+        self._root_layout.addLayout(self.health_row)
 
         # Device Identity & Serial / SNID Hero Card
         self.identity_card = SectionCard("Laptop Identity & Serial Numbers", object_name="HeroCard")
@@ -3916,12 +6668,12 @@ class DiagnosticsPage(QWidget):
         self.lbl_serial_hint.setWordWrap(True)
         self.lbl_serial_hint.hide()
         self.identity_card.vbox.addWidget(self.lbl_serial_hint)
-        root.addWidget(self.identity_card)
+        self._root_layout.addWidget(self.identity_card)
 
         # Structured Sub-Tabs
         self.diag_tabs = QTabWidget()
         _wire_tab_fade(self.diag_tabs)
-        root.addWidget(self.diag_tabs, 1)
+        self._root_layout.addWidget(self.diag_tabs, 1)
 
         # Tab 0: System & Interfaces
         self.tab_diag_sys = QWidget()
@@ -3952,10 +6704,22 @@ class DiagnosticsPage(QWidget):
         self.txt_raw_report.setReadOnly(True)
         self.txt_raw_report.setMinimumHeight(240)
         self.txt_raw_report.setStyleSheet(
-            "font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 12px;"
+            "font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 8.75pt;"
         )
         raw_lay.addWidget(self.txt_raw_report)
         self.diag_tabs.addTab(self.tab_diag_raw, "Technical Details / Raw Report")
+
+    def apply_density(self, density: str) -> None:
+        dt = _density_tokens(density)
+        self._root_layout.setContentsMargins(dt["page_mx"], dt["page_my"], dt["page_mx"], dt["page_my"])
+        self._root_layout.setSpacing(dt["page_gap"])
+        for card in (self.identity_card, self.perm_card, self.diag_card):
+            card.apply_density(density)
+
+    def set_accent(self, accent: str) -> None:
+        self._accent = accent
+        for card in (self.identity_card, self.perm_card, self.diag_card):
+            card.set_accent(accent)
 
     def _copy_report(self) -> None:
         if self._last_report:
@@ -3973,142 +6737,176 @@ class DiagnosticsPage(QWidget):
         if path:
             try:
                 Path(path).write_text(self._last_report + "\n", encoding="utf-8")
-            except OSError:
-                pass
+                _flash_copy_feedback(self.btn_export, path, "Export Report", copied_label="Exported ✓")
+            except OSError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Export Failed",
+                    f"Could not write diagnostics report to:\n{path}\n\nDetails: {exc}",
+                )
 
     def _set_health(self, key: str, label: str, color: str) -> None:
         if key not in self._health_pills:
             return
         pill, dot, v_lbl = self._health_pills[key]
-        dot.setStyleSheet(f"font-size: 10px; color: {color};")
+        dot.setStyleSheet(f"font-size: 8pt; color: {color};")
         v_lbl.setText(label)
-        v_lbl.setStyleSheet(f"font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 700; color: {color};")
+        v_lbl.setStyleSheet(f"font-family: 'JetBrains Mono', monospace; font-size: 8.75pt; font-weight: 700; color: {color};")
         pill.setStyleSheet(f"QFrame#HealthPill {{ border: 1px solid {color}; }}")
 
-    def update_state(self, snap: GuiSnapshot) -> None:
+    def update_state(self, snap: GuiSnapshot, accent: Optional[str] = None) -> None:
+        eff_accent = accent or self._accent
+        self.set_accent(eff_accent)
+        surf = _get_surface()
+
         # Update Health Strip
         self._set_health(
             "driver",
             "READY" if snap.driver_loaded else "OFFLINE",
-            "#10B981" if snap.driver_loaded else "#EF4444",
+            _COLOR_GREEN if snap.driver_loaded else _COLOR_RED,
         )
         if snap.daemon_connected:
-            self._set_health("transport", "SERVICE ACTIVE", "#10B981")
+            self._set_health("transport", "SERVICE ACTIVE", _COLOR_GREEN)
         elif snap.writable:
-            self._set_health("transport", "DIRECT CONTROL", "#00C8EC")
+            self._set_health("transport", "DIRECT CONTROL", eff_accent)
         elif snap.driver_loaded:
-            self._set_health("transport", "READ-ONLY", "#F59E0B")
+            self._set_health("transport", "READ-ONLY", _COLOR_AMBER)
         else:
-            self._set_health("transport", "UNAVAILABLE", "#EF4444")
+            self._set_health("transport", "UNAVAILABLE", _COLOR_RED)
 
         self._set_health(
             "facer",
             "CONFLICT" if snap.facer_conflict else "NONE",
-            "#EF4444" if snap.facer_conflict else "#10B981",
+            _COLOR_RED if snap.facer_conflict else _COLOR_GREEN,
         )
         smbios_val = snap.diagnostics.get("SMBIOS Type 172", "Absent")
         smbios_ok = smbios_val.startswith("Present")
-        self._set_health("smbios", "DETECTED" if smbios_ok else "STANDARD", "#10B981" if smbios_ok else "#94A3B8")
+        self._set_health("smbios", "DETECTED" if smbios_ok else "STANDARD", _COLOR_GREEN if smbios_ok else _TEXT_MUTED)
 
         # Update Serial & SNID Hero Badges
         self._serial_text = snap.serial_number or ""
         self._snid_text = snap.snid or ""
-        self.lbl_serial_val.setText(self._serial_text or "Start service to view")
-        self.lbl_serial_val.setStyleSheet("" if self._serial_text else "color: #B0BAC5; font-size: 13px;")
+        if self._serial_text:
+            self.lbl_serial_val.setText(self._serial_text)
+            self.lbl_serial_val.setStyleSheet("")
+        elif snap.daemon_connected:
+            self.lbl_serial_val.setText("Unavailable")
+            self.lbl_serial_val.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 9.5pt;")
+        else:
+            self.lbl_serial_val.setText("Start service to view")
+            self.lbl_serial_val.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 9.5pt;")
         self.btn_copy_serial.setEnabled(bool(self._serial_text))
 
         self.lbl_snid_val.setText(self._snid_text or "Unavailable")
-        self.lbl_snid_val.setStyleSheet("" if self._snid_text else "color: #B0BAC5; font-size: 13px;")
+        self.lbl_snid_val.setStyleSheet("" if self._snid_text else f"color: {_TEXT_MUTED}; font-size: 9.5pt;")
         self.btn_copy_snid.setEnabled(bool(self._snid_text))
-        self.lbl_serial_hint.setVisible(not bool(self._serial_text))
-
-        # Identity Grid
-        while self.ident_grid.count():
-            item = self.ident_grid.takeAt(0)
-            if item.widget():
-                w = item.widget()
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        ident_rows = [
-            ("Brand & Model", f"{snap.sys_vendor} {snap.product_name}".strip(), "Motherboard / BIOS", f"{snap.board_name} / {snap.bios_version}"),
-            ("Laptop Series", f"{snap.series.upper()}", "Detected Profile", str(snap.matched_profile or snap.product_name)),
-        ]
-        for r_idx, (k1, v1, k2, v2) in enumerate(ident_rows):
-            for c_off, (k, v) in enumerate(((k1, v1), (k2, v2))):
-                kl = QLabel(k)
-                kl.setObjectName("MutedText")
-                vl = QLabel(v)
-                vl.setObjectName("MonoLabel")
-                vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                self.ident_grid.addWidget(kl, r_idx, c_off * 2)
-                self.ident_grid.addWidget(vl, r_idx, c_off * 2 + 1)
-        self.ident_grid.setColumnStretch(1, 1)
-        self.ident_grid.setColumnStretch(3, 1)
-
-        # Permission Badges (plain-English labels)
-        while self.perm_row.count():
-            item = self.perm_row.takeAt(0)
-            if item.widget():
-                w = item.widget()
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        perm_labels = {
-            "wmi": "Power & Features",
-            "pwm": "Fan Speeds",
-            "leds": "Keyboard Light",
-            "hidraw": "Per-Key USB",
-        }
-        perm_raw = snap.diagnostics.get("Sysfs Permissions", "")
-        if perm_raw:
-            for token in perm_raw.split():
-                if "=" in token:
-                    pk, pv = token.split("=", 1)
-                    ok = pv.lower() == "true"
-                    friendly = perm_labels.get(pk.lower(), pk.upper())
-                    badge = QLabel(f"{friendly}: {'Ready' if ok else 'Read-Only'}")
-                    b_col = "#10B981" if ok else "#F59E0B"
-                    badge.setStyleSheet(
-                        f"background-color: #0A1016; color: {b_col}; border: 1px solid {b_col}; "
-                        "border-radius: 3px; padding: 4px 10px; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;"
-                    )
-                    self.perm_row.addWidget(badge)
+        if self._serial_text:
+            self.lbl_serial_hint.hide()
+        elif snap.daemon_connected:
+            self.lbl_serial_hint.setText("Serial Number and SNID were not reported by firmware/DMI on this system.")
+            self.lbl_serial_hint.show()
         else:
-            lbl_np = QLabel("Permission details unavailable.")
-            lbl_np.setObjectName("MutedText")
-            self.perm_row.addWidget(lbl_np)
-        self.perm_row.addStretch()
+            self.lbl_serial_hint.setText(
+                "Serial Number and SNID require the background service (predatorsensed) to read protected system info."
+            )
+            self.lbl_serial_hint.show()
 
-        # Plain-English Summary Grid + Full Technical Raw Report
-        while self.diag_grid.count():
-            item = self.diag_grid.takeAt(0)
-            if item.widget():
-                w = item.widget()
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
+        # Identity Grid (signature-cached, ghost-free, wordWrap)
+        ident_pairs = (
+            ("Brand & Model", f"{snap.sys_vendor} {snap.product_name}".strip()),
+            ("Motherboard / BIOS", f"{snap.board_name} / {snap.bios_version}"),
+            ("Laptop Series", f"{snap.series.upper()}"),
+            ("Detected Profile", str(snap.matched_profile or snap.product_name)),
+        )
+        if ident_pairs != self._rendered_ident_sig:
+            _clear_layout_widgets(self.ident_grid)
+            ident_rows = [
+                (ident_pairs[0][0], ident_pairs[0][1], ident_pairs[1][0], ident_pairs[1][1]),
+                (ident_pairs[2][0], ident_pairs[2][1], ident_pairs[3][0], ident_pairs[3][1]),
+            ]
+            for r_idx, (k1, v1, k2, v2) in enumerate(ident_rows):
+                for c_off, (k, v) in enumerate(((k1, v1), (k2, v2))):
+                    kl = QLabel(k)
+                    kl.setObjectName("MutedText")
+                    vl = QLabel(v)
+                    vl.setObjectName("MonoLabel")
+                    vl.setWordWrap(True)
+                    vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                    self.ident_grid.addWidget(kl, r_idx, c_off * 2)
+                    self.ident_grid.addWidget(vl, r_idx, c_off * 2 + 1)
+            self.ident_grid.setColumnStretch(1, 1)
+            self.ident_grid.setColumnStretch(3, 1)
+            self._rendered_ident_sig = ident_pairs
 
-        lines = [f"{key}: {val}" for key, val in snap.diagnostics.items()]
-        friendly_rows = [
+        # Permission Badges (signature-cached, WCAG-readable Not Present)
+        perm_raw = snap.diagnostics.get("Sysfs Permissions", "")
+        perm_sig = f"{perm_raw}|{snap.perkey_rgb}|{surf['tile']}|{surf['border_strong']}"
+        if perm_sig != self._rendered_perm_sig:
+            _clear_layout_widgets(self.perm_row)
+            perm_labels = {
+                "wmi": "Power & Features",
+                "pwm": "Fan Speeds",
+                "leds": "Keyboard Light",
+                "hidraw": "Per-Key USB",
+            }
+            if perm_raw:
+                for token in perm_raw.split():
+                    if "=" in token:
+                        pk, pv = token.split("=", 1)
+                        if pk.lower() == "hidraw" and not snap.perkey_rgb and pv.lower() != "true":
+                            friendly = perm_labels.get(pk.lower(), pk.upper())
+                            badge = QLabel(f"{friendly}: Not Present")
+                            badge.setStyleSheet(
+                                f"background-color: {surf['tile']}; color: {_TEXT_MUTED}; border: 1px solid {surf['border_strong']}; "
+                                "border-radius: 6px; padding: 4px 10px; font-family: 'JetBrains Mono', monospace; font-size: 8pt; font-weight: 600;"
+                            )
+                            self.perm_row.addWidget(badge)
+                            continue
+                        ok = pv.lower() == "true"
+                        friendly = perm_labels.get(pk.lower(), pk.upper())
+                        badge = QLabel(f"{friendly}: {'Ready' if ok else 'Read-Only'}")
+                        b_col = _COLOR_GREEN if ok else _COLOR_AMBER
+                        badge.setStyleSheet(
+                            f"background-color: {surf['tile']}; color: {b_col}; border: 1px solid {b_col}; "
+                            "border-radius: 6px; padding: 4px 10px; font-family: 'JetBrains Mono', monospace; font-size: 8pt; font-weight: 600;"
+                        )
+                        self.perm_row.addWidget(badge)
+            else:
+                lbl_np = QLabel("Permission details unavailable.")
+                lbl_np.setObjectName("MutedText")
+                self.perm_row.addWidget(lbl_np)
+            self.perm_row.addStretch()
+            self._rendered_perm_sig = perm_sig
+
+        # Plain-English Summary Grid (signature-cached, ghost-free)
+        friendly_rows = (
             ("Hardware Driver", "Loaded and active" if snap.driver_loaded else "Not loaded"),
             ("Control Status", snap.transport_label),
             ("Keyboard Lighting", KEYBOARD_MODE_LABELS.get(snap.keyboard_mode, snap.keyboard_mode)),
             ("Chassis Lightbar", "Supported" if snap.has_lightbar else "None"),
             ("Detected Fans", ", ".join(f.label for f in snap.fans) if snap.fans else "None"),
-        ]
-        for row_idx, (key, val) in enumerate(friendly_rows):
-            kl = QLabel(key)
-            kl.setObjectName("MutedText")
-            vl = QLabel(val)
-            vl.setObjectName("MonoLabel")
-            vl.setWordWrap(True)
-            vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            self.diag_grid.addWidget(kl, row_idx, 0)
-            self.diag_grid.addWidget(vl, row_idx, 1)
-        self.diag_grid.setColumnStretch(1, 1)
-        self._last_report = "\n".join(lines)
-        self.txt_raw_report.setPlainText(self._last_report)
+        )
+        if friendly_rows != self._rendered_diag_sig:
+            _clear_layout_widgets(self.diag_grid)
+            for row_idx, (key, val) in enumerate(friendly_rows):
+                kl = QLabel(key)
+                kl.setObjectName("MutedText")
+                vl = QLabel(val)
+                vl.setObjectName("MonoLabel")
+                vl.setWordWrap(True)
+                vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                self.diag_grid.addWidget(kl, row_idx, 0)
+                self.diag_grid.addWidget(vl, row_idx, 1)
+            self.diag_grid.setColumnStretch(1, 1)
+            self._rendered_diag_sig = friendly_rows
+
+        new_report = "\n".join(f"{key}: {val}" for key, val in snap.diagnostics.items())
+        if new_report != self._last_report:
+            self._last_report = new_report
+            self.txt_raw_report.setPlainText(new_report)
+        has_report = bool(self._last_report)
+        self.btn_copy.setEnabled(has_report)
+        self.btn_export.setEnabled(has_report)
 
 
 class PredatorSenseWindow(QMainWindow):
@@ -4128,8 +6926,8 @@ class PredatorSenseWindow(QMainWindow):
         self.tray_icon: Optional[QSystemTrayIcon] = None
         self.tray_menu: Optional[QMenu] = None
 
-        self.setMinimumSize(920, 620)
-        self.resize(1120, 740)
+        self.setMinimumSize(980, 640)
+        self.resize(1160, 790)
         self.setWindowTitle("PredatorSense")
         icon = load_svg_icon("org.predatorsense.PredatorSense.svg", size=64)
         if not icon.isNull():
@@ -4138,78 +6936,89 @@ class PredatorSenseWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("RootCanvas")
         self.setCentralWidget(central)
-        shell = QVBoxLayout(central)
+        shell = QHBoxLayout(central)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        # Authentic PredatorSense 5.x Topbar Navigation
-        self.topbar = QFrame()
-        self.topbar.setObjectName("Topbar")
-        self.topbar.setFixedHeight(62)
-        tb_lay = QHBoxLayout(self.topbar)
-        tb_lay.setContentsMargins(18, 8, 18, 8)
-        tb_lay.setSpacing(14)
+        # Slim Left Icon Rail (~64px, #141616) matching the reference design system
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("Sidebar")
+        self.sidebar.setFixedWidth(64)
+        sb_lay = QVBoxLayout(self.sidebar)
+        sb_lay.setContentsMargins(10, 14, 10, 14)
+        sb_lay.setSpacing(10)
+        sb_lay.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
 
-        brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
+        logo_wrap = QFrame()
+        logo_wrap.setFixedSize(44, 44)
+        logo_wrap.setObjectName("MetricTile")
+        lw_lay = QHBoxLayout(logo_wrap)
+        lw_lay.setContentsMargins(0, 0, 0, 0)
         self.lbl_logo = QLabel()
-        self.lbl_logo.setFixedSize(32, 32)
-        logo_pix = load_svg_pixmap("org.predatorsense.PredatorSense.svg", size=32)
+        self.lbl_logo.setFixedSize(26, 26)
+        self.lbl_logo.setAlignment(Qt.AlignCenter)
+        logo_pix = load_svg_pixmap("org.predatorsense.PredatorSense.svg", size=26)
         if not logo_pix.isNull():
             self.lbl_logo.setPixmap(logo_pix)
-        brand_col = QVBoxLayout()
-        brand_col.setSpacing(1)
-        brand_title = QLabel("PREDATORSENSE")
-        brand_title.setObjectName("BrandTitle")
-        self.lbl_series_badge = QLabel("PREDATOR")
-        self.lbl_series_badge.setObjectName("SeriesBadge")
-        self.lbl_series_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        brand_col.addWidget(brand_title)
-        brand_col.addWidget(self.lbl_series_badge)
-        brand_row.addWidget(self.lbl_logo)
-        brand_row.addLayout(brand_col)
-        tb_lay.addLayout(brand_row)
+        lw_lay.addWidget(self.lbl_logo, 0, Qt.AlignCenter)
+        sb_lay.addWidget(logo_wrap, 0, Qt.AlignHCenter)
+        sb_lay.addSpacing(12)
 
         self.nav_group = QButtonGroup(self)
         self.nav_buttons: List[Tuple[QPushButton, str]] = []
         nav_specs = [
-            ("OVERVIEW", "nav-overview.svg"),
-            ("PERFORMANCE", "nav-performance.svg"),
-            ("LIGHTING", "nav-lighting.svg"),
-            ("SETTINGS", "nav-settings.svg"),
-            ("DIAGNOSTICS", "nav-diagnostics.svg"),
+            ("Overview", "nav-overview.svg"),
+            ("Performance", "nav-performance.svg"),
+            ("Lighting", "nav-lighting.svg"),
+            ("Settings", "nav-settings.svg"),
+            ("Diagnostics", "nav-diagnostics.svg"),
         ]
-        nav_box = QHBoxLayout()
-        nav_box.setSpacing(6)
         for idx, (label, icon_name) in enumerate(nav_specs):
-            btn = ChamferedTabButton(f" {label}")
-            btn.setIconSize(QSize(16, 16))
+            btn = ChamferedTabButton(label)
+            btn.setIconSize(QSize(20, 20))
             btn.clicked.connect(lambda checked, i=idx: self._select_page(i))
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append((btn, icon_name))
-            nav_box.addWidget(btn)
-        tb_lay.addLayout(nav_box)
-        tb_lay.addStretch()
+            sb_lay.addWidget(btn, 0, Qt.AlignHCenter)
 
-        status_col = QVBoxLayout()
-        status_col.setSpacing(1)
-        self.lbl_sidebar_model = QLabel("Detecting...")
-        self.lbl_sidebar_model.setObjectName("MutedText")
-        self.lbl_sidebar_model.setAlignment(Qt.AlignRight)
-        transport_row = QHBoxLayout()
-        transport_row.setSpacing(6)
-        transport_row.addStretch()
-        self.lbl_transport_dot = QLabel("●")
-        self.lbl_transport_dot.setStyleSheet("font-size: 9px; color: #71717A;")
-        self.lbl_transport = QLabel("Initializing")
-        self.lbl_transport.setObjectName("MonoLabel")
-        transport_row.addWidget(self.lbl_transport_dot)
-        transport_row.addWidget(self.lbl_transport)
-        status_col.addWidget(self.lbl_sidebar_model)
-        status_col.addLayout(transport_row)
-        tb_lay.addLayout(status_col)
+        sb_lay.addStretch(1)
 
-        shell.addWidget(self.topbar)
+        # Compact live status dot anchored at the bottom of the left icon rail (replaces redundant topbar)
+        self._rail_status_dot = QLabel("●")
+        self._rail_status_dot.setAlignment(Qt.AlignCenter)
+        self._rail_status_dot.setFixedSize(36, 36)
+        self._rail_status_dot.setStyleSheet(f"font-size: 9pt; color: {_TEXT_DISABLED};")
+        self._rail_status_dot.setToolTip("Initializing...")
+        sb_lay.addWidget(self._rail_status_dot, 0, Qt.AlignHCenter)
+
+        # Gliding vertical #D7FEFA indicator pill on left edge of active icon
+        self._nav_indicator = QFrame(self.sidebar)
+        self._nav_indicator.setFixedSize(4, 24)
+        self._nav_indicator.setStyleSheet("background-color: #D7FEFA; border-radius: 2px;")
+        self._nav_indicator.move(0, 88)
+        self._nav_indicator.raise_()
+        self._nav_ind_anim = QPropertyAnimation(self._nav_indicator, b"pos", self)
+        self._nav_ind_anim.setDuration(220)
+        self._nav_ind_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        shell.addWidget(self.sidebar)
+
+        # Right content column: full-height stacked pages (no redundant topbar)
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+
+        # Legacy attribute stubs kept off-screen so existing callers/tests stay compatible
+        self.topbar = QFrame(self)
+        self.topbar.hide()
+        self._tb_lay = QHBoxLayout(self.topbar)
+        self.lbl_series_badge = QLabel("PREDATOR", self.topbar)
+        self.lbl_sidebar_model = QLabel("Detecting...", self.topbar)
+        self._raw_model_text = "Detecting..."
+        self._status_pill_frame = QFrame(self.topbar)
+        self.lbl_transport_dot = QLabel("●", self.topbar)
+        self.lbl_transport = QLabel("Initializing", self.topbar)
+        self._raw_transport_text = "Initializing"
 
         # Stacked Pages
         self.pages = QStackedWidget()
@@ -4229,7 +7038,8 @@ class PredatorSenseWindow(QMainWindow):
             self.diag_page,
         ):
             self.pages.addWidget(_make_scroll_page(page))
-        shell.addWidget(self.pages, 1)
+        right_col.addWidget(self.pages, 1)
+        shell.addLayout(right_col, 1)
 
         # Resource-efficient timer (runs ONLY while visible & unminimized)
         self.timer = QTimer(self)
@@ -4238,12 +7048,27 @@ class PredatorSenseWindow(QMainWindow):
 
         self._gui_sock: Optional[socket.socket] = None
         self._gui_sock_path: Optional[str] = None
+        self._gui_sock_ino: Optional[int] = None
         self._gui_notifier: Optional[QSocketNotifier] = None
         self._init_raise_socket()
         self._init_tray()
 
         self._select_page(0)
+        self._apply_series_theme("predator", force=True)
         self.refresh_status()
+
+    def _style_tray_menu(self) -> None:
+        if self.tray_menu is None:
+            return
+        surf = _get_surface()
+        accent = self._effective_accent()
+        tint = _hex_to_tint(accent, surf["card"])
+        self.tray_menu.setStyleSheet(
+            f"QMenu {{ background-color: {surf['card']}; color: {_TEXT_PRIMARY}; border: 1px solid {surf['border_strong']}; padding: 4px; border-radius: 6px; }}"
+            "QMenu::item { padding: 6px 16px; border-radius: 4px; }"
+            f"QMenu::item:selected {{ background-color: {tint}; color: #FFFFFF; }}"
+            f"QMenu::separator {{ height: 1px; background: {surf['border']}; margin: 4px 8px; }}"
+        )
 
     def _init_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -4255,11 +7080,6 @@ class PredatorSenseWindow(QMainWindow):
         tray.setToolTip("PredatorSense")
 
         menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu { background-color: #071924; color: #FFFFFF; border: 1px solid #00C8EC; padding: 4px; }"
-            "QMenu::item { padding: 6px 18px; border-radius: 3px; }"
-            "QMenu::item:selected { background-color: #004450; color: #FFFFFF; }"
-        )
         act_open = menu.addAction("Open PredatorSense")
         act_open.triggered.connect(self._restore_from_tray)
         menu.addSeparator()
@@ -4271,6 +7091,7 @@ class PredatorSenseWindow(QMainWindow):
         tray.show()
         self.tray_menu = menu
         self.tray_icon = tray
+        self._style_tray_menu()
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -4296,6 +7117,12 @@ class PredatorSenseWindow(QMainWindow):
         sock_path = gui_socket_path()
         try:
             if os.path.exists(sock_path):
+                # Do not clobber a live running instance's socket!
+                if _probe_existing_instance(sock_path, raise_window=False):
+                    self._gui_sock = None
+                    self._gui_sock_path = None
+                    self._gui_sock_ino = None
+                    return
                 os.unlink(sock_path)
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(sock_path)
@@ -4303,11 +7130,16 @@ class PredatorSenseWindow(QMainWindow):
             srv.setblocking(False)
             self._gui_sock = srv
             self._gui_sock_path = sock_path
+            try:
+                self._gui_sock_ino = os.stat(sock_path).st_ino
+            except OSError:
+                self._gui_sock_ino = None
             self._gui_notifier = QSocketNotifier(srv.fileno(), QSocketNotifier.Read, self)
             self._gui_notifier.activated.connect(self._on_raise_socket_ready)
         except OSError:
             self._gui_sock = None
             self._gui_sock_path = None
+            self._gui_sock_ino = None
 
     def _on_raise_socket_ready(self) -> None:
         if self._gui_sock is None:
@@ -4323,12 +7155,31 @@ class PredatorSenseWindow(QMainWindow):
         except OSError:
             pass
 
+    def _move_nav_indicator(self, index: int, animate: bool = True) -> None:
+        if not (0 <= index < len(self.nav_buttons)):
+            return
+        btn = self.nav_buttons[index][0]
+        target_y = btn.y() + (btn.height() - self._nav_indicator.height()) // 2
+        if btn.y() == 0:
+            # Before first layout polish, estimate vertical slot
+            target_y = 80 + index * 54 + 10
+        from PySide6.QtCore import QPoint
+        target_pos = QPoint(0, target_y)
+        self._nav_ind_anim.stop()
+        if not animate or not _ANIMATIONS_ENABLED or not self.isVisible():
+            self._nav_indicator.move(target_pos)
+            return
+        self._nav_ind_anim.setStartValue(self._nav_indicator.pos())
+        self._nav_ind_anim.setEndValue(target_pos)
+        self._nav_ind_anim.start()
+
     def _select_page(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
         if 0 <= index < len(self.nav_buttons):
             self.nav_buttons[index][0].setChecked(True)
         self._refresh_nav_icons()
-        fade_in_widget(self.pages.currentWidget(), duration_ms=170)
+        self._move_nav_indicator(index, animate=True)
+        fade_in_widget(self.pages.currentWidget(), duration_ms=220)
 
     def _effective_accent(self, series: Optional[str] = None) -> str:
         s = series or self._current_series or "predator"
@@ -4338,14 +7189,35 @@ class PredatorSenseWindow(QMainWindow):
             return ov
         return SERIES_ACCENTS.get(s, SERIES_ACCENTS["predator"])["accent"]
 
+    def _update_elided_topbar_labels(self) -> None:
+        max_m = 200 if self.width() < 1080 else 320
+        max_t = 190 if self.width() < 1080 else 240
+        self.lbl_sidebar_model.setMaximumWidth(max_m)
+        self.lbl_transport.setMaximumWidth(max_t)
+        m_fm = QFontMetrics(self.lbl_sidebar_model.font())
+        t_fm = QFontMetrics(self.lbl_transport.font())
+        self.lbl_sidebar_model.setText(m_fm.elidedText(self._raw_model_text, Qt.ElideRight, max_m))
+        self.lbl_sidebar_model.setToolTip(self._raw_model_text)
+        self.lbl_transport.setText(t_fm.elidedText(self._raw_transport_text, Qt.ElideRight, max_t))
+        self.lbl_transport.setToolTip(self._raw_transport_text)
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "lbl_sidebar_model"):
+            self._update_elided_topbar_labels()
+        if hasattr(self, "_nav_indicator"):
+            self._move_nav_indicator(self.pages.currentIndex(), animate=False)
+
     def _refresh_nav_icons(self) -> None:
         accent = self._effective_accent()
         active_idx = self.pages.currentIndex()
         for idx, (btn, icon_name) in enumerate(self.nav_buttons):
-            color = accent if idx == active_idx else "#8E8E98"
-            btn.setIcon(load_svg_icon(icon_name, size=16, color=color))
+            color = accent if idx == active_idx else _TEXT_MUTED
+            btn.setIcon(load_svg_icon(icon_name, size=20, color=color))
             if isinstance(btn, ChamferedTabButton):
                 btn.set_accent(accent)
+        if hasattr(self, "_nav_indicator"):
+            self._nav_indicator.setStyleSheet(f"background-color: {accent}; border-radius: 2px;")
 
     def _on_appearance_changed(self) -> None:
         self._apply_series_theme(self._current_series or "predator", force=True)
@@ -4356,28 +7228,38 @@ class PredatorSenseWindow(QMainWindow):
             return
         self._current_series = series
         prefs = load_ui_prefs()
-        global _ANIMATIONS_ENABLED
+        global _ANIMATIONS_ENABLED, _CURRENT_SURFACE
         _ANIMATIONS_ENABLED = bool(prefs.get("animations_enabled", True))
+        surface_key = str(prefs.get("surface_style", "true_black"))
+        density = str(prefs.get("density", "comfortable"))
+        _CURRENT_SURFACE = dict(_surface_dict(surface_key))
         palette = SERIES_ACCENTS.get(series, SERIES_ACCENTS["predator"])
         self.lbl_series_badge.setText(palette["label"])
         qss = build_stylesheet(
             series,
             accent_override=prefs.get("accent_color"),
-            surface_style=str(prefs.get("surface_style", "true_black")),
-            density=str(prefs.get("density", "comfortable")),
+            surface_style=surface_key,
+            density=density,
         )
+        accent = self._effective_accent(series)
         app = QApplication.instance()
         if app is not None:
+            _apply_dark_palette(app, surface_key, accent)
             app.setStyleSheet(qss)
         else:
             self.setStyleSheet(qss)
-        accent = self._effective_accent(series)
-        for chk in self.settings_page._checkboxes.values():
-            chk.set_accent(accent)
-        self.settings_page.chk_predator_key.set_accent(accent)
-        self.settings_page.chk_minimize_tray.set_accent(accent)
-        self.settings_page.chk_login_autostart.set_accent(accent)
-        self.settings_page.chk_ui_animations.set_accent(accent)
+        dt = _density_tokens(density)
+        self._tb_lay.setContentsMargins(24, dt["topbar_my"] + 2, 24, dt["topbar_my"] + 2)
+        self.overview_page.apply_density(density)
+        self.perf_page.apply_density(density)
+        self.lighting_page.apply_density(density)
+        self.settings_page.apply_density(density)
+        self.diag_page.apply_density(density)
+        self.perf_page.set_accent(accent)
+        self.lighting_page.set_accent(accent)
+        self.settings_page.set_accent(accent)
+        self.diag_page.set_accent(accent)
+        self._style_tray_menu()
         self._refresh_nav_icons()
 
     def _show_error(self, exc: Exception) -> None:
@@ -4433,6 +7315,12 @@ class PredatorSenseWindow(QMainWindow):
     def _on_gpu_mode(self, mode: int) -> None:
         try:
             self.adapter.set_setting("gpu_mode", mode)
+            label = dict(GPU_MODE_CHOICES).get(mode, f"Mode {mode}")
+            QMessageBox.information(
+                self,
+                "GPU Mode Updated",
+                f"Graphics mode set to {label}.\n\nPlease reboot your laptop for the change to take effect.",
+            )
             self.refresh_status()
         except Exception as exc:
             self._show_error(exc)
@@ -4459,24 +7347,40 @@ class PredatorSenseWindow(QMainWindow):
             self._show_error(exc)
 
     def refresh_status(self) -> None:
-        snap = self.adapter.get_snapshot()
+        try:
+            snap = self.adapter.get_snapshot()
+        except Exception as exc:
+            self._raw_transport_text = "Connection Error"
+            self._update_elided_topbar_labels()
+            self.lbl_transport_dot.setStyleSheet(f"font-size: 7.5pt; color: {_COLOR_RED};")
+            if hasattr(self, "_rail_status_dot"):
+                self._rail_status_dot.setStyleSheet(f"font-size: 9pt; color: {_COLOR_RED};")
+                self._rail_status_dot.setToolTip(f"Connection Error: {exc}")
+            self.overview_page.show_connection_error(f"Unable to read hardware status: {exc}")
+            return
         self._apply_series_theme(snap.series)
         accent = self._effective_accent(snap.series)
 
         self.setWindowTitle(f"PredatorSense — {snap.product_name}")
-        self.lbl_sidebar_model.setText(snap.product_name)
-        self.lbl_transport.setText(snap.transport_label)
-        t_dot_col = "#10B981" if snap.daemon_connected else (accent if snap.writable else ("#F59E0B" if snap.driver_loaded else "#EF4444"))
-        self.lbl_transport_dot.setStyleSheet(f"font-size: 10px; color: {t_dot_col};")
+        self._raw_model_text = snap.product_name
+        self._raw_transport_text = snap.transport_label
+        self._update_elided_topbar_labels()
+        t_dot_col = _COLOR_GREEN if snap.daemon_connected else (accent if snap.writable else (_COLOR_AMBER if snap.driver_loaded else _COLOR_RED))
+        self.lbl_transport_dot.setStyleSheet(f"font-size: 7.5pt; color: {t_dot_col};")
+        if hasattr(self, "_rail_status_dot"):
+            self._rail_status_dot.setStyleSheet(f"font-size: 9pt; color: {t_dot_col};")
+            self._rail_status_dot.setToolTip(f"{snap.product_name}  •  {snap.transport_label}")
 
         self.overview_page.update_state(snap, accent)
-        self.perf_page.update_state(snap)
+        self.perf_page.update_state(snap, accent)
         self.lighting_page.update_state(snap)
         self.settings_page.update_state(snap)
-        self.diag_page.update_state(snap)
+        self.diag_page.update_state(snap, accent)
 
     def showEvent(self, event: QEvent) -> None:  # noqa: N802
         super().showEvent(event)
+        if hasattr(self, "_nav_indicator"):
+            QTimer.singleShot(0, lambda: self._move_nav_indicator(self.pages.currentIndex(), animate=False))
         if self._auto_start and not self.isMinimized() and not self.timer.isActive():
             self.timer.start(POLL_INTERVAL_MS)
 
@@ -4500,6 +7404,8 @@ class PredatorSenseWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
+        if self.timer.isActive():
+            self.timer.stop()
         if self.tray_icon is not None:
             self.tray_icon.hide()
         if self._gui_notifier is not None:
@@ -4512,40 +7418,77 @@ class PredatorSenseWindow(QMainWindow):
             self._gui_sock = None
         if self._gui_sock_path and os.path.exists(self._gui_sock_path):
             try:
-                os.unlink(self._gui_sock_path)
+                if self._gui_sock_ino is None or os.stat(self._gui_sock_path).st_ino == self._gui_sock_ino:
+                    os.unlink(self._gui_sock_path)
             except OSError:
                 pass
         super().closeEvent(event)
 
 
-def _apply_dark_palette(app: QApplication) -> None:
-    """Force a true-black Fusion palette so desktop light themes never cause white-on-white."""
+def _probe_existing_instance(sock_path: str, raise_window: bool = True) -> bool:
+    """Return True if an existing PredatorSense GUI instance answers on sock_path."""
+    if not os.path.exists(sock_path):
+        return False
+    if not raise_window:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                cli.settimeout(0.3)
+                cli.connect(sock_path)
+                return True
+        except OSError:
+            return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+            cli.settimeout(0.5)
+            cli.connect(sock_path)
+            cli.sendall(b"RAISE\n")
+            resp = cli.recv(32)
+            return resp.strip().upper() == b"OK"
+    except OSError:
+        return False
+
+
+def _apply_dark_palette(
+    app: QApplication,
+    surface_style: str = "true_black",
+    accent: str = "#D7FEFA",
+) -> None:
+    """Force a clean neutral dark Fusion palette so desktop light themes never cause white-on-white."""
+    surf = _surface_dict(surface_style)
     pal = QPalette()
-    pal.setColor(QPalette.Window, QColor("#000000"))
-    pal.setColor(QPalette.WindowText, QColor("#F4F4F5"))
-    pal.setColor(QPalette.Base, QColor("#0A0A0D"))
-    pal.setColor(QPalette.AlternateBase, QColor("#111115"))
-    pal.setColor(QPalette.ToolTipBase, QColor("#111115"))
-    pal.setColor(QPalette.ToolTipText, QColor("#F4F4F5"))
-    pal.setColor(QPalette.Text, QColor("#F4F4F5"))
-    pal.setColor(QPalette.Button, QColor("#111115"))
-    pal.setColor(QPalette.ButtonText, QColor("#E4E4E7"))
+    pal.setColor(QPalette.Window, QColor(surf["canvas"]))
+    pal.setColor(QPalette.WindowText, QColor(_TEXT_PRIMARY))
+    pal.setColor(QPalette.Base, QColor(surf["input_bg"]))
+    pal.setColor(QPalette.AlternateBase, QColor(surf["card"]))
+    pal.setColor(QPalette.ToolTipBase, QColor(surf["tile"]))
+    pal.setColor(QPalette.ToolTipText, QColor(_TEXT_PRIMARY))
+    pal.setColor(QPalette.Text, QColor(_TEXT_PRIMARY))
+    pal.setColor(QPalette.Button, QColor(surf["tile"]))
+    pal.setColor(QPalette.ButtonText, QColor(_TEXT_PRIMARY))
     pal.setColor(QPalette.BrightText, QColor("#FFFFFF"))
-    pal.setColor(QPalette.Link, QColor("#0EA5E9"))
-    pal.setColor(QPalette.Highlight, QColor("#0EA5E9"))
-    pal.setColor(QPalette.HighlightedText, QColor("#000000"))
-    pal.setColor(QPalette.Disabled, QPalette.Text, QColor("#52525B"))
-    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#52525B"))
-    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor("#52525B"))
+    pal.setColor(QPalette.Link, QColor(accent))
+    pal.setColor(QPalette.Highlight, QColor(accent))
+    pal.setColor(QPalette.HighlightedText, QColor(_contrast_fg(accent)))
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(_TEXT_DISABLED))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(_TEXT_DISABLED))
+    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor(_TEXT_DISABLED))
     app.setPalette(pal)
 
 
 def launch_gui(argv: Optional[Sequence[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     start_minimized = any(a in ("--minimized", "--tray") for a in args)
+    # Single-instance check: raise existing window if already running
+    if _probe_existing_instance(gui_socket_path(), raise_window=True):
+        return 0
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    _apply_dark_palette(app)
+    prefs = load_ui_prefs()
+    _apply_dark_palette(
+        app,
+        surface_style=str(prefs.get("surface_style", "true_black")),
+        accent=prefs.get("accent_color") or SERIES_ACCENTS["predator"]["accent"],
+    )
     app.setApplicationName("PredatorSense")
     app.setDesktopFileName("org.predatorsense.PredatorSense")
     win = PredatorSenseWindow()

@@ -198,34 +198,44 @@ def set_hotkey_launch_enabled(enabled: bool) -> Tuple[bool, str]:
 
     if enabled:
         exec_cmd = _hotkey_exec_cmd()
-        svc.parent.mkdir(parents=True, exist_ok=True)
-        svc.write_text(
-            "[Unit]\n"
-            "Description=PredatorSense Predator Key Launcher\n"
-            "After=graphical-session.target\n"
-            "\n"
-            "[Service]\n"
-            "Type=simple\n"
-            f"PassEnvironment={' '.join(SESSION_ENV_VARS)}\n"
-            f"ExecStart={exec_cmd}\n"
-            "Restart=always\n"
-            "RestartSec=2\n"
-            "\n"
-            "[Install]\n"
-            "WantedBy=default.target\n",
-            encoding="utf-8",
-        )
-        autostart.parent.mkdir(parents=True, exist_ok=True)
-        autostart.write_text(
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=PredatorSense Hotkey Listener\n"
-            "Comment=Open PredatorSense when the Predator key is pressed\n"
-            f"Exec={exec_cmd}\n"
-            "Terminal=false\n"
-            "X-GNOME-Autostart-enabled=true\n",
-            encoding="utf-8",
-        )
+        svc_created = False
+        try:
+            svc.parent.mkdir(parents=True, exist_ok=True)
+            svc.write_text(
+                "[Unit]\n"
+                "Description=PredatorSense Predator Key Launcher\n"
+                "After=graphical-session.target\n"
+                "\n"
+                "[Service]\n"
+                "Type=simple\n"
+                f"PassEnvironment={' '.join(SESSION_ENV_VARS)}\n"
+                f"ExecStart={exec_cmd}\n"
+                "Restart=always\n"
+                "RestartSec=2\n"
+                "\n"
+                "[Install]\n"
+                "WantedBy=default.target\n",
+                encoding="utf-8",
+            )
+            svc_created = True
+            autostart.parent.mkdir(parents=True, exist_ok=True)
+            autostart.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=PredatorSense Hotkey Listener\n"
+                "Comment=Open PredatorSense when the Predator key is pressed\n"
+                f"Exec={exec_cmd}\n"
+                "Terminal=false\n"
+                "X-GNOME-Autostart-enabled=true\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            if svc_created:
+                try:
+                    svc.unlink()
+                except OSError:
+                    pass
+            return False, f"Failed to write hotkey launcher files: {exc}"
         if has_systemctl:
             try:
                 import_vars = [k for k in (*SESSION_ENV_VARS, "QT_QPA_PLATFORM") if os.environ.get(k)]

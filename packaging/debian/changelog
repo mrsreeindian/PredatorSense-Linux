@@ -1,3 +1,12 @@
+predatorsense-linux (1.1.0-1) unstable; urgency=medium
+
+  * Release V1.1.0: Redesigned Matte Ice PySide6 GUI with slim left icon
+    rail, exact Predator PHN16-71 live keyboard preview, 60 FPS animations,
+    fixed SetGamingKBBacklight effect+color byte order, and comprehensive
+    backend/settings/responsive bug fixes.
+
+ -- mrsreeindian <mrsreeindian@gmail.com>  Thu, 31 Dec 2026 01:05:00 +0530
+
 predatorsense-linux (1.0.2-1) unstable; urgency=medium
 
   * Fix SetGamingRgbKb Red/Blue byte order in kernel/predator_sense.c so

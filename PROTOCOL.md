@@ -46,7 +46,7 @@ Reverse-engineered via Ghidra 12.2 from `PredatorSense_Acer_5.2.109_W11x64`:
 ## 4. Fan Control & Sensors
 
 ### `GetGamingSysInfo` Commands (`method 5`)
-- `0x000`: Fan support bitmask in `(out >> 16) & 0xFFFF`:
+- `0x000`: Fan support bitmask in `(out >> 24) & 0xFFFF`:
   - Bit `1` (`0x02`): CPU fan
   - Bit `3` (`0x08`): SYS1 fan
   - Bit `5` (`0x20`): GPU1 fan

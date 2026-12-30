@@ -28,7 +28,14 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(payload), 16)
         self.assertEqual(
             list(payload),
-            [3, 7, 80, 1, 0x12, 0x34, 0x56, 0x00, 0x03, 0x01, 0, 0, 0, 0, 0, 0],
+            [3, 7, 80, 0x08, 1, 0x12, 0x34, 0x56, 0x03, 0x01, 0, 0, 0, 0, 0, 0],
+        )
+        breathing = encode_effect_payload(
+            mode=1, speed=5, brightness=100, direction=1, rgb=(0xFF, 0x00, 0x80)
+        )
+        self.assertEqual(
+            list(breathing),
+            [1, 5, 100, 0x00, 1, 0xFF, 0x00, 0x80, 0x03, 0x01, 0, 0, 0, 0, 0, 0],
         )
 
     def test_encode_effect_payload_bounds(self) -> None:
@@ -133,6 +140,59 @@ class MockSysfsBackendTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             cli_main(["--help"])
         self.assertEqual(cm.exception.code, 0)
+
+    def test_set_lightbar_static_vs_dynamic_with_zones(self) -> None:
+        (self.wmi / "lightbar_behavior").write_text("off\n")
+        (self.wmi / "lightbar_zones").write_text("0 0 0 0 0 0 0\n")
+        (self.wmi / "lightbar_effect").write_text("0 0 0 0 0 0 0\n")
+
+        # Dynamic mode with zones must NOT take lightbar_zones early return; must set behavior=on + effect
+        self.backend.set_lightbar(
+            "breathing",
+            rgb=(10, 20, 30),
+            speed=6,
+            brightness=80,
+            direction="ltr",
+            zones=[(255, 0, 0), (0, 0, 255)],
+        )
+        self.assertEqual((self.wmi / "lightbar_behavior").read_text().strip(), "on")
+        self.assertEqual((self.wmi / "lightbar_zones").read_text().strip(), "0 0 0 0 0 0 0")
+        self.assertEqual((self.wmi / "lightbar_effect").read_text().strip(), "1 6 80 2 255 0 0")
+
+        # Static mode with zones writes behavior=on + lightbar_zones
+        (self.wmi / "lightbar_behavior").write_text("off\n")
+        self.backend.set_lightbar(
+            "static",
+            brightness=75,
+            zones=[(255, 0, 0), (0, 255, 0)],
+        )
+        self.assertEqual((self.wmi / "lightbar_behavior").read_text().strip(), "on")
+        self.assertEqual((self.wmi / "lightbar_zones").read_text().strip(), "75 255 0 0 0 255 0")
+
+    def test_set_fan_mode_rejects_speeds_when_not_custom(self) -> None:
+        with self.assertRaises(ValueError):
+            self.backend.set_fan_mode("auto", speeds={"cpu": 60})
+        self.assertEqual((self.wmi / "cpu_fan_speed").read_text().strip(), "45")
+        self.backend.set_fan_mode("custom", speeds={"cpu": 70})
+        self.assertEqual((self.wmi / "cpu_fan_speed").read_text().strip(), "70")
+
+    def test_load_presets_non_dict_json_returns_empty_dict(self) -> None:
+        from unittest.mock import patch
+
+        preset_file = self.root / "presets.json"
+        preset_file.write_text('["not", "a", "dict"]\n')
+        with patch.object(PredatorSenseBackend, "presets_path", return_value=preset_file):
+            self.assertEqual(PredatorSenseBackend.load_presets(), {})
+        preset_file.write_text('{"ok": {"mode": "static"}}\n')
+        with patch.object(PredatorSenseBackend, "presets_path", return_value=preset_file):
+            self.assertEqual(PredatorSenseBackend.load_presets(), {"ok": {"mode": "static"}})
+
+    def test_kernel_kbd_timeout_and_protocol_md_shift(self) -> None:
+        repo = Path(__file__).resolve().parent.parent
+        c_src = (repo / "kernel/predator_sense.c").read_text(encoding="utf-8")
+        self.assertIn("data->kbd_timeout_30s = ((out >> 40) & 0xFF) != 0;", c_src)
+        proto_md = (repo / "PROTOCOL.md").read_text(encoding="utf-8")
+        self.assertIn("`0x000`: Fan support bitmask in `(out >> 24) & 0xFFFF`:", proto_md)
 
 
 if __name__ == "__main__":
