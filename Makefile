@@ -1,6 +1,6 @@
 KVER ?= $(shell uname -r)
 PREFIX ?= /usr
-VERSION := 1.1.0
+VERSION := 1.1.1
 APP_ID := org.predatorsense.PredatorSense
 
 .PHONY: all module test check install install-host dry-run uninstall dist clean

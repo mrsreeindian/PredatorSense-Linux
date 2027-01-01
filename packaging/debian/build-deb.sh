@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-SRC_COPY="${WORK_DIR}/predatorsense-linux-1.1.0"
+SRC_COPY="${WORK_DIR}/predatorsense-linux-1.1.1"
 mkdir -p "${SRC_COPY}"
 
 cp -a \

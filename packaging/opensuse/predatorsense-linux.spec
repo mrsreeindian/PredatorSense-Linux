@@ -1,7 +1,7 @@
 %define dkms_name predator-sense
 
 Name:           predatorsense-linux
-Version:        1.1.0
+Version:        1.1.1
 Release:        0
 Summary:        Linux kernel driver, daemon, CLI, hotkey launcher, and PySide6 GUI for Acer Predator/Nitro laptops
 License:        GPL-3.0-or-later AND GPL-2.0-or-later
@@ -115,6 +115,9 @@ udevadm control --reload-rules >/dev/null 2>&1 || :
 %{_datadir}/icons/hicolor/scalable/apps/org.predatorsense.PredatorSense.svg
 
 %changelog
+* Fri Jan 01 2027 mrsreeindian <mrsreeindian@gmail.com> - 1.1.1-0
+- V1.1.1: Keyboard navigation, Ctrl+K fuzzy search command palette, OLED Pure Black theme, and unified flowy synced animations.
+
 * Thu Dec 31 2026 mrsreeindian <mrsreeindian@gmail.com> - 1.1.0-0
 - V1.1.0: Redesigned Matte Ice GUI, live Predator PHN16-71 keyboard preview, fixed SetGamingKBBacklight byte order, and QA bug fixes.
 

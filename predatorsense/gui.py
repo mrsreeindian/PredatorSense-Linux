@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import difflib
 import importlib.resources
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -21,6 +23,7 @@ from PySide6.QtCore import (
     QByteArray,
     QEasingCurve,
     QEvent,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
@@ -35,6 +38,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
+    QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -42,14 +46,17 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QShortcut,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
     QColorDialog,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
@@ -57,6 +64,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -73,6 +83,21 @@ from PySide6.QtWidgets import (
 )
 
 from .client import BackendClient
+from .fan_curve import (
+    CRITICAL_CPU_C,
+    CRITICAL_GPU_C,
+    MIN_FAN_PCT,
+    MAX_TEMP_C,
+    MIN_TEMP_C,
+    SMART_FAN_PRESETS,
+    CurvePoint,
+    SmartFanController,
+    SmartFanDecision,
+    interpolate_curve,
+    normalize_curve,
+    probe_trusted_cpu_temp,
+    reconcile_cpu_temp,
+)
 from .hotkey import gui_socket_path, is_hotkey_launch_enabled, set_hotkey_launch_enabled
 from .protocol import POWER_MODES, RGB_MODES, PredatorSenseBackend
 from .usb_hid import USB_RGB_EFFECTS, map_4zone_to_grid
@@ -128,6 +153,20 @@ SURFACE_STYLES: Dict[str, Dict[str, str]] = {
         "input_bg": "#242422",
         "track": "#2C2C2A",
     },
+    "oled": {
+        "label": "OLED Pure Black",
+        "canvas": "#000000",
+        "rail": "#000000",
+        "card": "#050606",
+        "tile": "#0D1010",
+        "tile_hover": "#161B1B",
+        "topbar": "#000000",
+        "topbar_border": "#171B1B",
+        "border": "#1C2121",
+        "border_strong": "#303838",
+        "input_bg": "#0A0D0D",
+        "track": "#1A1E1E",
+    },
 }
 
 ACCENT_PRESETS: List[Tuple[str, Optional[str]]] = [
@@ -153,6 +192,13 @@ _TEXT_DISABLED = "#7E8686"
 
 _FONT_UI_FAMILY = '"Poppins", "Inter", "Noto Sans", "Liberation Sans", "Segoe UI", sans-serif'
 _FONT_MONO_FAMILY = '"JetBrainsMono NF", "JetBrains Mono", "Fira Code", "Liberation Mono", monospace'
+
+# Unified motion design tokens (synced flowy curves across every widget)
+_MOTION_FAST = 170
+_MOTION_BASE = 240
+_MOTION_SLOW = 360
+_EASE_FLOW = QEasingCurve.OutQuart
+_EASE_SYNC = QEasingCurve.InOutCubic
 
 _ANIMATIONS_ENABLED: bool = True
 _CURRENT_SURFACE: Dict[str, str] = dict(SURFACE_STYLES["true_black"])
@@ -297,6 +343,37 @@ def _ui_prefs_path() -> Path:
     return Path.home() / ".config" / "predatorsense" / "ui_prefs.json"
 
 
+def _default_smart_fan_prefs() -> Dict[str, Any]:
+    return {
+        "enabled": False,
+        "preset": "balanced",
+        "cpu_points": [list(pt) for pt in SMART_FAN_PRESETS["balanced"]["cpu"]],
+        "gpu_points": [list(pt) for pt in SMART_FAN_PRESETS["balanced"]["gpu"]],
+    }
+
+
+def _sanitize_smart_fan_prefs(raw: Any) -> Dict[str, Any]:
+    cfg = _default_smart_fan_prefs()
+    if not isinstance(raw, dict):
+        return cfg
+    cfg["enabled"] = bool(raw.get("enabled", False))
+    preset = str(raw.get("preset", "balanced")).lower()
+    if preset not in ("silent", "balanced", "performance", "custom"):
+        preset = "balanced"
+    cfg["preset"] = preset
+    cpu_pts = raw.get("cpu_points")
+    gpu_pts = raw.get("gpu_points")
+    if isinstance(cpu_pts, list) and len(cpu_pts) >= 2:
+        cfg["cpu_points"] = [list(pt) for pt in normalize_curve(cpu_pts)]
+    elif preset in SMART_FAN_PRESETS:
+        cfg["cpu_points"] = [list(pt) for pt in SMART_FAN_PRESETS[preset]["cpu"]]
+    if isinstance(gpu_pts, list) and len(gpu_pts) >= 2:
+        cfg["gpu_points"] = [list(pt) for pt in normalize_curve(gpu_pts)]
+    elif preset in SMART_FAN_PRESETS:
+        cfg["gpu_points"] = [list(pt) for pt in SMART_FAN_PRESETS[preset]["gpu"]]
+    return cfg
+
+
 def default_ui_prefs() -> Dict[str, Any]:
     return {
         "accent_color": None,
@@ -305,6 +382,7 @@ def default_ui_prefs() -> Dict[str, Any]:
         "density": "comfortable",
         "minimize_to_tray": True,
         "card_orders": {},
+        "smart_fan": _default_smart_fan_prefs(),
     }
 
 
@@ -363,16 +441,31 @@ def set_login_autostart_enabled(enabled: bool) -> Tuple[bool, str]:
         return False, f"Failed to update autostart entry: {exc}"
 
 
+_UI_PREFS_CACHE: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
+
+
 def load_ui_prefs() -> Dict[str, Any]:
-    base = default_ui_prefs()
     path = _ui_prefs_path()
+    key = str(path)
     try:
-        if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                base.update({k: v for k, v in raw.items() if k in base})
-                if not isinstance(base.get("card_orders"), dict):
-                    base["card_orders"] = {}
+        st = path.stat()
+        hit = _UI_PREFS_CACHE.get(key)
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return json.loads(json.dumps(hit[2]))
+    except OSError:
+        _UI_PREFS_CACHE.pop(key, None)
+        return default_ui_prefs()
+    base = default_ui_prefs()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            base.update({k: v for k, v in raw.items() if k in base})
+            if not isinstance(base.get("card_orders"), dict):
+                base["card_orders"] = {}
+            base["smart_fan"] = _sanitize_smart_fan_prefs(base.get("smart_fan"))
+        if len(_UI_PREFS_CACHE) > 8:
+            _UI_PREFS_CACHE.clear()
+        _UI_PREFS_CACHE[key] = (st.st_mtime_ns, st.st_size, json.loads(json.dumps(base)))
     except Exception:
         pass
     return base
@@ -380,6 +473,7 @@ def load_ui_prefs() -> Dict[str, Any]:
 
 def save_ui_prefs(prefs: Dict[str, Any]) -> None:
     path = _ui_prefs_path()
+    _UI_PREFS_CACHE.pop(str(path), None)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(prefs, indent=2) + "\n", encoding="utf-8")
@@ -705,19 +799,33 @@ PERKEY_KEY_ROWS: List[List[Tuple[int, str, str]]] = [
 ]
 
 
+_SVG_PIXMAP_CACHE: Dict[Tuple[str, int, Optional[str]], QPixmap] = {}
+_ASSETS_DIR_CACHE: Optional[Path] = None
+
+
 def _assets_dir() -> Path:
+    global _ASSETS_DIR_CACHE
+    if _ASSETS_DIR_CACHE is not None:
+        return _ASSETS_DIR_CACHE
     local = Path(__file__).resolve().parent / "assets"
     if local.is_dir():
+        _ASSETS_DIR_CACHE = local
         return local
     try:
         ref = importlib.resources.files("predatorsense").joinpath("assets")
-        return Path(str(ref))
+        resolved = Path(str(ref))
+        _ASSETS_DIR_CACHE = resolved
+        return resolved
     except Exception:
         return local
 
 
 def load_svg_pixmap(name: str, size: int = 20, color: Optional[str] = None) -> QPixmap:
-    """Load an SVG asset as a crisp flat-filled QPixmap, optionally recoloring #E4E4E7."""
+    """Load an SVG asset as a crisp flat-filled QPixmap, cached by (name, size, color)."""
+    key = (name, size, color)
+    cached = _SVG_PIXMAP_CACHE.get(key)
+    if cached is not None:
+        return cached
     svg_path = _assets_dir() / name
     if not svg_path.exists():
         return QPixmap()
@@ -735,6 +843,9 @@ def load_svg_pixmap(name: str, size: int = 20, color: Optional[str] = None) -> Q
     painter = QPainter(pix)
     renderer.render(painter)
     painter.end()
+    if len(_SVG_PIXMAP_CACHE) >= 128:
+        _SVG_PIXMAP_CACHE.clear()
+    _SVG_PIXMAP_CACHE[key] = pix
     return pix
 
 
@@ -965,6 +1076,32 @@ QPushButton {{
 QPushButton:hover {{
     background-color: {tile_hover};
     border-color: {_TEXT_MUTED};
+    color: #FFFFFF;
+}}
+QPushButton:focus {{
+    border: 1.5px solid {accent};
+    outline: none;
+}}
+QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSlider:focus {{
+    border: 1.5px solid {accent};
+    outline: none;
+}}
+QListWidget#PaletteList {{
+    background-color: transparent;
+    border: none;
+    outline: none;
+}}
+QListWidget#PaletteList::item {{
+    border-radius: 12px;
+    padding: 2px 4px;
+    margin: 2px 0px;
+    color: {_TEXT_PRIMARY};
+}}
+QListWidget#PaletteList::item:hover {{
+    background-color: {tile_hover};
+}}
+QListWidget#PaletteList::item:selected {{
+    background-color: {tint};
     color: #FFFFFF;
 }}
 QPushButton:disabled {{
@@ -1248,6 +1385,7 @@ class GuiSnapshot:
     platform_profile_choices: List[str] = field(default_factory=list)
     # Telemetry
     cpu_temp_c: Optional[int] = None
+    cpu_temp_source: Optional[str] = None
     gpu_temp_c: Optional[int] = None
     gpu2_temp_c: Optional[int] = None
     sys_temp_c: Optional[int] = None
@@ -1791,6 +1929,16 @@ class GuiBackendAdapter:
 
         rgb_live = _probe_current_rgb(wmi_path) if (wmi_path and os.path.isdir(wmi_path)) else {}
 
+        cpu_temp_c = st.get("cpu_temp_c")
+        cpu_temp_source = st.get("cpu_temp_source")
+        if (not cpu_temp_source) and ((not self._explicit_backend) or self.sysfs_root != Path("/sys")):
+            trusted_c, trusted_src = probe_trusted_cpu_temp(self.sysfs_root)
+            cpu_temp_c, cpu_temp_source = reconcile_cpu_temp(
+                cpu_temp_c, trusted_c, trusted_src, sys_temp_c=st.get("sys_temp_c")
+            )
+
+        diags["CPU Temp Sensor"] = str(cpu_temp_source or "Unavailable")
+
         return GuiSnapshot(
             sys_vendor=vendor,
             product_name=product,
@@ -1809,7 +1957,8 @@ class GuiBackendAdapter:
             hwmon_path=hwmon_path,
             leds_path=leds_path,
             platform_profile_choices=pp_choices,
-            cpu_temp_c=st.get("cpu_temp_c"),
+            cpu_temp_c=cpu_temp_c,
+            cpu_temp_source=cpu_temp_source,
             gpu_temp_c=gpu_temp_c,
             gpu2_temp_c=st.get("gpu2_temp_c"),
             sys_temp_c=st.get("sys_temp_c"),
@@ -1956,6 +2105,7 @@ class GuiBackendAdapter:
             wmi_path=wmi_path,
             hwmon_path=hwmon_path,
             cpu_temp_c=telem.get("cpu_temp_c"),
+            cpu_temp_source=telem.get("cpu_temp_source"),
             gpu_temp_c=gpu_t,
             gpu2_temp_c=telem.get("gpu2_temp_c"),
             sys_temp_c=telem.get("sys_temp_c"),
@@ -2010,6 +2160,7 @@ class GuiBackendAdapter:
             hwmon_path=getattr(st, "hwmon_path", None),
             leds_path=leds_path,
             cpu_temp_c=st.cpu_temp_c,
+            cpu_temp_source=getattr(st, "cpu_temp_source", None),
             gpu_temp_c=st.gpu_temp_c,
             sys_temp_c=st.sys_temp_c,
             gpu_suspended=rtd3 and (st.gpu_temp_c is None or st.gpu_temp_c == 0),
@@ -2132,32 +2283,560 @@ class GuiBackendAdapter:
             p.write_text(json.dumps(presets, indent=2), encoding="utf-8")
 
 
-def fade_in_widget(widget: Optional[QWidget], duration_ms: int = 220) -> None:
-    """Smoothly fade a page or tab widget in with OutCubic easing, detaching the effect afterwards."""
+def fade_in_widget(widget: Optional[QWidget], duration_ms: int = _MOTION_BASE, slide_px: int = 8) -> None:
+    """Smoothly fade (and gently settle vertically) a page or tab with synced OutQuart easing."""
     if widget is None:
         return
     prev = getattr(widget, "_fade_anim", None)
     if prev is not None and prev.state() == QPropertyAnimation.Running:
         prev.stop()
+    prev_s = getattr(widget, "_slide_anim", None)
+    if prev_s is not None and prev_s.state() == QPropertyAnimation.Running:
+        prev_s.stop()
     if not _ANIMATIONS_ENABLED or not widget.isVisible():
         widget.setGraphicsEffect(None)
         return
     eff = QGraphicsOpacityEffect(widget)
-    eff.setOpacity(0.35)
+    eff.setOpacity(0.18)
     widget.setGraphicsEffect(eff)
     anim = QPropertyAnimation(eff, b"opacity", widget)
     anim.setDuration(duration_ms)
-    anim.setStartValue(0.35)
+    anim.setStartValue(0.18)
     anim.setEndValue(1.0)
-    anim.setEasingCurve(QEasingCurve.OutCubic)
+    anim.setEasingCurve(_EASE_FLOW)
     anim.finished.connect(lambda: widget.setGraphicsEffect(None))
     widget._fade_anim = anim  # type: ignore[attr-defined]
     anim.start()
 
+    # Optional subtle vertical settle on inner scroll content so layout geometry stays rock solid
+    inner = widget.widget() if isinstance(widget, QScrollArea) else None
+    if inner is not None and slide_px > 0:
+        base_pos = getattr(inner, "_rest_pos", None)
+        if base_pos is None:
+            base_pos = inner.pos()
+            inner._rest_pos = base_pos  # type: ignore[attr-defined]
+        s_anim = QPropertyAnimation(inner, b"pos", widget)
+        s_anim.setDuration(duration_ms)
+        s_anim.setStartValue(QPoint(base_pos.x(), base_pos.y() + slide_px))
+        s_anim.setEndValue(base_pos)
+        s_anim.setEasingCurve(_EASE_FLOW)
+        s_anim.finished.connect(lambda: inner.move(base_pos))
+        widget._slide_anim = s_anim  # type: ignore[attr-defined]
+        s_anim.start()
 
-def _wire_tab_fade(tabs: QTabWidget, duration_ms: int = 160) -> None:
-    """Attach a smooth fade-in transition whenever the active tab changes."""
-    tabs.currentChanged.connect(lambda idx: fade_in_widget(tabs.widget(idx), duration_ms=duration_ms))
+
+def _wire_tab_fade(tabs: QTabWidget, duration_ms: int = 200) -> None:
+    """Attach a smooth synced fade-in transition whenever the active tab changes."""
+    tabs.currentChanged.connect(lambda idx: fade_in_widget(tabs.widget(idx), duration_ms=duration_ms, slide_px=0))
+
+
+class _FocusPulseOverlay(QWidget):
+    """Temporary soft glowing rounded border that pulses over a searched target widget."""
+
+    def __init__(self, target: QWidget, accent: str) -> None:
+        super().__init__(target)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self._accent = QColor(accent)
+        self._alpha = 0.0
+        self.setGeometry(target.rect())
+        self.raise_()
+        self.show()
+
+        self._anim = QPropertyAnimation(self, b"pulseAlpha", self)
+        self._anim.setDuration(920)
+        self._anim.setKeyValueAt(0.0, 0.0)
+        self._anim.setKeyValueAt(0.18, 0.95)
+        self._anim.setKeyValueAt(0.45, 0.25)
+        self._anim.setKeyValueAt(0.68, 0.85)
+        self._anim.setKeyValueAt(1.0, 0.0)
+        self._anim.setEasingCurve(_EASE_SYNC)
+        self._anim.finished.connect(self.deleteLater)
+        self._anim.start()
+
+    def _get_alpha(self) -> float:
+        return self._alpha
+
+    def _set_alpha(self, val: float) -> None:
+        self._alpha = max(0.0, min(1.0, val))
+        self.update()
+
+    pulseAlpha = Property(float, _get_alpha, _set_alpha)  # type: ignore[arg-type]
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        fill = QColor(self._accent)
+        fill.setAlphaF(0.10 * self._alpha)
+        pen_col = QColor(self._accent)
+        pen_col.setAlphaF(0.92 * self._alpha)
+        p.setBrush(QBrush(fill))
+        p.setPen(QPen(pen_col, 2.2))
+        p.drawRoundedRect(r, 12.0, 12.0)
+        p.end()
+
+
+def pulse_highlight_widget(widget: Optional[QWidget], accent: str = "#D7FEFA", scroll_area: Optional[QScrollArea] = None) -> None:
+    """Scroll target widget into view and briefly highlight it so Ctrl+K jumps feel effortless."""
+    if widget is None:
+        return
+    if scroll_area is not None:
+        try:
+            scroll_area.ensureWidgetVisible(widget, 48, 64)
+        except Exception:
+            pass
+    if _ANIMATIONS_ENABLED and widget.isVisible():
+        _FocusPulseOverlay(widget, accent)
+
+
+@dataclass(frozen=True)
+class SearchEntry:
+    """Single searchable setting, page, theme, or quick action for the Ctrl+K Command Palette."""
+
+    entry_id: str
+    title: str
+    subtitle: str
+    category: str  # "Page" | "Setting" | "Lighting" | "Performance" | "Theme" | "Action"
+    keywords: Tuple[str, ...]
+    action: Callable[[], None] = field(repr=False, compare=False)
+    shortcut_hint: str = ""
+
+
+def _damerau_levenshtein(a: str, b: str) -> int:
+    """Pure-stdlib optimal string alignment distance (handles insertions, deletions, swaps)."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if la == 0:
+        return lb
+    if lb == 0:
+        return la
+    if abs(la - lb) > 4:
+        return abs(la - lb) + 1
+    prev2: List[int] = list(range(lb + 1))
+    prev: List[int] = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i] + [0] * lb
+        ca = a[i - 1]
+        for j in range(1, lb + 1):
+            cb = b[j - 1]
+            cost = 0 if ca == cb else 1
+            best = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                best = min(best, prev2[j - 2] + 1)
+            cur[j] = best
+        prev2, prev = prev, cur
+    return prev[lb]
+
+
+def _normalize_search_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    it = iter(haystack)
+    return all(ch in it for ch in needle)
+
+
+def fuzzy_score_entry(query: str, entry: SearchEntry) -> Tuple[float, Optional[str]]:
+    """Score a SearchEntry against a potentially misspelled query.
+
+    Returns (score, matched_correction_word_or_None). Score == 0 means no match.
+    """
+    q_norm = _normalize_search_text(query)
+    if not q_norm:
+        return 1.0, None
+
+    title_norm = _normalize_search_text(entry.title)
+    sub_norm = _normalize_search_text(entry.subtitle)
+    kw_norms = [_normalize_search_text(k) for k in entry.keywords]
+    title_words = [w for w in title_norm.split() if w]
+    all_words = list(dict.fromkeys(
+        title_words
+        + [w for kw in kw_norms for w in kw.split() if w]
+        + [w for w in sub_norm.split() if len(w) >= 3]
+    ))
+
+    # Fast exact / prefix / substring boosts
+    base_bonus = 0.0
+    if q_norm == title_norm:
+        return 1000.0, None
+    if title_norm.startswith(q_norm):
+        base_bonus = max(base_bonus, 360.0)
+    elif q_norm in title_norm:
+        base_bonus = max(base_bonus, 260.0)
+    for kw in kw_norms:
+        if q_norm == kw:
+            base_bonus = max(base_bonus, 320.0)
+        elif kw.startswith(q_norm):
+            base_bonus = max(base_bonus, 240.0)
+        elif q_norm in kw:
+            base_bonus = max(base_bonus, 180.0)
+    if q_norm in sub_norm:
+        base_bonus = max(base_bonus, 120.0)
+
+    q_tokens = q_norm.split()
+    total_token_score = 0.0
+    correction_hint: Optional[str] = None
+    matched_tokens = 0
+
+    for qt in q_tokens:
+        best_tok = 0.0
+        best_word = ""
+        exact_hit = False
+        for word in all_words:
+            if qt == word:
+                best_tok = 100.0
+                best_word = word
+                exact_hit = True
+                break
+            if word.startswith(qt):
+                sc = 88.0 - min(12.0, (len(word) - len(qt)) * 1.2)
+                if sc > best_tok:
+                    best_tok = sc
+                    best_word = word
+                    exact_hit = True
+            elif len(qt) >= 2 and qt in word:
+                sc = 68.0
+                if sc > best_tok:
+                    best_tok = sc
+                    best_word = word
+                    exact_hit = True
+            else:
+                # Typo-tolerant edit distance + SequenceMatcher ratio
+                dist = _damerau_levenshtein(qt, word)
+                max_len = max(len(qt), len(word))
+                max_allowed = 1 if len(qt) <= 3 else (2 if len(qt) <= 6 else 3)
+                if dist <= max_allowed:
+                    sc = 72.0 - dist * 16.0 - (abs(len(qt) - len(word)) * 2.0)
+                    if sc > best_tok:
+                        best_tok = sc
+                        best_word = word
+                ratio = difflib.SequenceMatcher(None, qt, word).ratio()
+                if ratio >= 0.56:
+                    sc = ratio * 66.0
+                    if sc > best_tok:
+                        best_tok = sc
+                        best_word = word
+                elif len(qt) >= 3 and len(word) >= 4 and word.startswith(qt[:2]) and _is_subsequence(qt, word):
+                    sc = 40.0
+                    if sc > best_tok:
+                        best_tok = sc
+                        best_word = word
+
+        # Also try subsequence match for short abbreviations like "cl" or "kb"
+        if best_tok < 30.0 and len(qt) >= 2:
+            if _is_subsequence(qt, title_norm.replace(" ", "")):
+                best_tok = max(best_tok, 34.0)
+                best_word = entry.title
+            initials = "".join(w[0] for w in title_words)
+            if initials.startswith(qt):
+                best_tok = max(best_tok, 64.0)
+                best_word = entry.title
+
+        if best_tok >= 32.0:
+            matched_tokens += 1
+            total_token_score += best_tok
+            if not exact_hit and best_word and best_word != entry.title and correction_hint is None:
+                correction_hint = best_word
+
+    # Whole-query fuzzy similarity against title (catches merged/split typos like "chargelimit" or "breea thing")
+    whole_ratio = difflib.SequenceMatcher(None, q_norm.replace(" ", ""), title_norm.replace(" ", "")).ratio()
+    if whole_ratio >= 0.58:
+        total_token_score = max(total_token_score, whole_ratio * 95.0)
+        if matched_tokens == 0 and correction_hint is None:
+            correction_hint = entry.title
+
+    if base_bonus == 0.0 and matched_tokens == 0 and whole_ratio < 0.58:
+        return 0.0, None
+
+    coverage = matched_tokens / max(1, len(q_tokens))
+    # Require decent coverage on multi-word queries unless strong base substring/whole match
+    if len(q_tokens) >= 2 and coverage < 0.5 and base_bonus == 0.0 and whole_ratio < 0.65:
+        return 0.0, None
+
+    score = base_bonus + total_token_score * (0.65 + 0.35 * coverage)
+    # Slight boost when query matches title directly rather than only secondary keyword
+    if whole_ratio >= 0.45:
+        score += whole_ratio * 24.0
+    if base_bonus >= 180.0:
+        correction_hint = None
+    return score, correction_hint
+
+
+def fuzzy_search_entries(
+    query: str,
+    entries: Sequence[SearchEntry],
+    limit: int = 12,
+) -> List[Tuple[SearchEntry, float, Optional[str]]]:
+    """Return top fuzzy-matched SearchEntry tuples sorted by descending relevance."""
+    q = query.strip()
+    if not q:
+        return [(e, 1.0, None) for e in entries[:limit]]
+    scored: List[Tuple[SearchEntry, float, Optional[str]]] = []
+    for entry in entries:
+        sc, hint = fuzzy_score_entry(q, entry)
+        if sc > 0.0:
+            scored.append((entry, sc, hint))
+    scored.sort(key=lambda item: (-item[1], item[0].title.lower()))
+    return scored[:limit]
+
+
+class CommandPaletteDialog(QDialog):
+    """Sleek Ctrl+K floating fuzzy search palette for pages, settings, lighting, themes, and actions."""
+
+    def __init__(
+        self,
+        entries: Sequence[SearchEntry],
+        accent: str,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._entries = list(entries)
+        self._accent = accent
+        self._current_matches: List[Tuple[SearchEntry, float, Optional[str]]] = []
+        self._selected_entry: Optional[SearchEntry] = None
+
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.setFixedWidth(580)
+
+        surf = _get_surface()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self.card = QFrame()
+        self.card.setObjectName("PaletteCard")
+        self.card.setStyleSheet(
+            f"QFrame#PaletteCard {{ background-color: {surf['card']}; "
+            f"border: 1.5px solid {surf['border_strong']}; border-radius: 18px; }}"
+        )
+        c_lay = QVBoxLayout(self.card)
+        c_lay.setContentsMargins(16, 14, 16, 12)
+        c_lay.setSpacing(10)
+
+        # Search input row
+        in_row = QHBoxLayout()
+        in_row.setSpacing(10)
+        lbl_icon = QLabel("⌕")
+        lbl_icon.setStyleSheet(f"font-size: 16pt; color: {accent}; background: transparent; padding-bottom: 2px;")
+        self.txt_query = QLineEdit()
+        self.txt_query.setPlaceholderText("Search settings, lighting, themes, actions…  (typo-tolerant)")
+        self.txt_query.setStyleSheet(
+            f"QLineEdit {{ background-color: transparent; border: none; color: {_TEXT_PRIMARY}; "
+            "font-size: 11.5pt; font-weight: 500; padding: 6px 2px; }"
+            "QLineEdit:focus { border: none; }"
+        )
+        self.txt_query.textChanged.connect(self._refresh_results)
+        self.txt_query.installEventFilter(self)
+
+        esc_badge = QLabel("ESC")
+        esc_badge.setStyleSheet(
+            f"background-color: {surf['tile']}; color: {_TEXT_MUTED}; border: 1px solid {surf['border']}; "
+            "border-radius: 6px; padding: 3px 7px; font-size: 7.5pt; font-weight: 700;"
+        )
+        in_row.addWidget(lbl_icon)
+        in_row.addWidget(self.txt_query, 1)
+        in_row.addWidget(esc_badge)
+        c_lay.addLayout(in_row)
+
+        sep = QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet(f"background-color: {surf['border']};")
+        c_lay.addWidget(sep)
+
+        # Optional fuzzy correction banner ("Showing closest matches for...")
+        self.lbl_did_you_mean = QLabel("")
+        self.lbl_did_you_mean.setStyleSheet(
+            f"color: {accent}; font-size: 8.25pt; font-weight: 600; padding: 2px 6px; background: transparent;"
+        )
+        self.lbl_did_you_mean.hide()
+        c_lay.addWidget(self.lbl_did_you_mean)
+
+        # Results list
+        self.list_results = QListWidget()
+        self.list_results.setObjectName("PaletteList")
+        self.list_results.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list_results.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.list_results.setMaximumHeight(390)
+        self.list_results.setMinimumHeight(190)
+        self.list_results.itemActivated.connect(self._activate_current)
+        self.list_results.itemClicked.connect(lambda _it: self._activate_current())
+        c_lay.addWidget(self.list_results)
+
+        self.lbl_empty = QLabel("No matching settings found — try another word.")
+        self.lbl_empty.setAlignment(Qt.AlignCenter)
+        self.lbl_empty.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 9pt; padding: 28px 0;")
+        self.lbl_empty.hide()
+        c_lay.addWidget(self.lbl_empty)
+
+        # Footer keyboard hint bar
+        sep2 = QFrame()
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet(f"background-color: {surf['border']};")
+        c_lay.addWidget(sep2)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(14)
+        for hint in ("↑↓  Navigate", "↵  Open / Apply", "Esc  Close"):
+            hl = QLabel(hint)
+            hl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 7.75pt; font-weight: 500;")
+            foot.addWidget(hl)
+        foot.addStretch(1)
+        self.lbl_count = QLabel("")
+        self.lbl_count.setStyleSheet(f"color: {_TEXT_DISABLED}; font-size: 7.75pt;")
+        foot.addWidget(self.lbl_count)
+        c_lay.addLayout(foot)
+
+        outer.addWidget(self.card)
+        self._refresh_results("")
+
+    def _refresh_results(self, query: str) -> None:
+        self._current_matches = fuzzy_search_entries(query, self._entries, limit=10)
+        self.list_results.clear()
+        surf = _get_surface()
+        fg_accent = _contrast_fg(QColor(self._accent))
+
+        if not self._current_matches:
+            self.list_results.hide()
+            self.lbl_empty.show()
+            self.lbl_did_you_mean.hide()
+            self.lbl_count.setText("0 results")
+            self.adjustSize()
+            return
+
+        self.lbl_empty.hide()
+        self.list_results.show()
+
+        top_hint = self._current_matches[0][2]
+        if query.strip() and top_hint:
+            self.lbl_did_you_mean.setText(f"Auto-corrected match  →  {top_hint}")
+            self.lbl_did_you_mean.show()
+        else:
+            self.lbl_did_you_mean.hide()
+
+        for entry, _sc, _hint in self._current_matches:
+            item = QListWidgetItem(self.list_results)
+            row = QWidget()
+            row.setStyleSheet("background: transparent;")
+            row.setMinimumHeight(54)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(12, 8, 12, 8)
+            rl.setSpacing(12)
+
+            badge = QLabel(entry.category.upper())
+            badge.setFixedWidth(96)
+            badge.setAlignment(Qt.AlignCenter)
+            if entry.category in ("Lighting", "Theme"):
+                b_bg, b_fg = self._accent, fg_accent
+            else:
+                b_bg, b_fg = surf["tile_hover"], _TEXT_SECONDARY
+            badge.setStyleSheet(
+                f"background-color: {b_bg}; color: {b_fg}; border-radius: 8px; "
+                "padding: 4px 6px; font-size: 7pt; font-weight: 700; letter-spacing: 0.4px;"
+            )
+            rl.addWidget(badge)
+
+            txt_col = QVBoxLayout()
+            txt_col.setContentsMargins(0, 1, 0, 1)
+            txt_col.setSpacing(3)
+            t_lbl = QLabel(entry.title)
+            t_lbl.setMinimumHeight(20)
+            t_lbl.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 9.5pt; font-weight: 600; background: transparent;")
+            s_lbl = QLabel(entry.subtitle)
+            s_lbl.setMinimumHeight(17)
+            s_lbl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 7.75pt; background: transparent;")
+            txt_col.addWidget(t_lbl)
+            txt_col.addWidget(s_lbl)
+            rl.addLayout(txt_col, 1)
+
+            if entry.shortcut_hint:
+                sc_lbl = QLabel(entry.shortcut_hint)
+                sc_lbl.setStyleSheet(
+                    f"background-color: {surf['input_bg']}; color: {_TEXT_MUTED}; border: 1px solid {surf['border']}; "
+                    "border-radius: 6px; padding: 3px 8px; font-size: 7.5pt; font-weight: 600;"
+                )
+                rl.addWidget(sc_lbl)
+
+            hint_sz = row.sizeHint()
+            item.setSizeHint(QSize(hint_sz.width(), max(58, hint_sz.height() + 4)))
+            self.list_results.addItem(item)
+            self.list_results.setItemWidget(item, row)
+
+        self.list_results.setCurrentRow(0)
+        self.lbl_count.setText(f"{len(self._current_matches)} match{'es' if len(self._current_matches) != 1 else ''}")
+        self.adjustSize()
+
+    def _activate_current(self) -> None:
+        row = self.list_results.currentRow()
+        if 0 <= row < len(self._current_matches):
+            self._selected_entry = self._current_matches[row][0]
+            self.accept()
+
+    def selected_entry(self) -> Optional[SearchEntry]:
+        return self._selected_entry
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
+        if obj is self.txt_query and event.type() == QEvent.KeyPress:
+            key = event.key()
+            count = self.list_results.count()
+            cur = self.list_results.currentRow()
+            if key == Qt.Key_Down:
+                if count > 0:
+                    self.list_results.setCurrentRow((cur + 1) % count)
+                return True
+            if key == Qt.Key_Up:
+                if count > 0:
+                    self.list_results.setCurrentRow((cur - 1) % count)
+                return True
+            if key == Qt.Key_Home and count > 0:
+                self.list_results.setCurrentRow(0)
+                return True
+            if key == Qt.Key_End and count > 0:
+                self.list_results.setCurrentRow(count - 1)
+                return True
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self._activate_current()
+                return True
+            if key == Qt.Key_Escape:
+                self.reject()
+                return True
+        return super().eventFilter(obj, event)
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None:
+            pg = parent.geometry()
+            x = pg.x() + (pg.width() - self.width()) // 2
+            y = pg.y() + max(56, int(pg.height() * 0.14))
+            self.move(x, y)
+            end_pos = QPoint(x, y)
+        else:
+            end_pos = self.pos()
+        self.txt_query.setFocus()
+        if _ANIMATIONS_ENABLED:
+            eff = QGraphicsOpacityEffect(self.card)
+            eff.setOpacity(0.0)
+            self.card.setGraphicsEffect(eff)
+            fade = QPropertyAnimation(eff, b"opacity", self)
+            fade.setDuration(190)
+            fade.setStartValue(0.0)
+            fade.setEndValue(1.0)
+            fade.setEasingCurve(_EASE_FLOW)
+            fade.finished.connect(lambda: self.card.setGraphicsEffect(None))
+            self._open_fade = fade
+            fade.start()
+
+            slide = QPropertyAnimation(self, b"pos", self)
+            slide.setDuration(190)
+            slide.setStartValue(QPoint(end_pos.x(), end_pos.y() - 12))
+            slide.setEndValue(end_pos)
+            slide.setEasingCurve(_EASE_FLOW)
+            self._open_slide = slide
+            slide.start()
 
 
 def _flash_copy_feedback(btn: QPushButton, text_to_copy: str, default_label: str, copied_label: str = "Copied ✓") -> None:
@@ -2209,8 +2888,8 @@ class AnimatedToggle(QCheckBox):
         self._thumb_pos = 1.0 if self.isChecked() else 0.0
         self._accent_color = QColor("#D7FEFA")
         self._anim = QPropertyAnimation(self, b"thumbPos", self)
-        self._anim.setDuration(180)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setDuration(_MOTION_FAST + 20)
+        self._anim.setEasingCurve(_EASE_FLOW)
         self.setFixedSize(46, 24)
         self.setCursor(Qt.PointingHandCursor)
         self.toggled.connect(self._animate_to)
@@ -2288,8 +2967,8 @@ class AnimatedTelemetryBar(QWidget):
         self._progress = 0.0
         self._bar_color = QColor(accent)
         self._anim = QPropertyAnimation(self, b"progress", self)
-        self._anim.setDuration(280)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setDuration(_MOTION_SLOW - 60)
+        self._anim.setEasingCurve(_EASE_FLOW)
         self.setFixedHeight(5)
 
     def _get_progress(self) -> float:
@@ -2337,27 +3016,30 @@ def _chamfer_path(rect: QRectF, tl: float = 0.0, tr: float = 0.0, br: float = 0.
 
 
 class ChamferedTabButton(QPushButton):
-    """Slim icon-rail navigation button with smooth animated hover/check transitions."""
+    """Expandable sidebar navigation button with smooth icon/label morph and hover/check transitions."""
 
-    def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, text: str, shortcut_hint: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(text.strip(), parent)
         self.setObjectName("NavBtn")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(text.strip())
         self.setAccessibleName(text.strip())
+        self._shortcut_hint = shortcut_hint
         self._accent = QColor("#D7FEFA")
         self._hover_t = 0.0
         self._check_t = 1.0 if self.isChecked() else 0.0
+        self._expand_t = 0.0
         self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
-        self._hover_anim.setDuration(150)
-        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.setDuration(_MOTION_FAST)
+        self._hover_anim.setEasingCurve(_EASE_FLOW)
         self._check_anim = QPropertyAnimation(self, b"checkT", self)
-        self._check_anim.setDuration(180)
-        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim.setDuration(_MOTION_BASE)
+        self._check_anim.setEasingCurve(_EASE_FLOW)
         self.toggled.connect(self._on_toggled_anim)
-        self.setFixedSize(44, 44)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setFixedHeight(44)
+        self.setMinimumWidth(44)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def _get_hover_t(self) -> float:
         return self._hover_t
@@ -2376,6 +3058,10 @@ class ChamferedTabButton(QPushButton):
         self.update()
 
     checkT = Property(float, _get_check_t, _set_check_t)  # type: ignore[arg-type]
+
+    def set_expand_progress(self, t: float) -> None:
+        self._expand_t = max(0.0, min(1.0, float(t)))
+        self.update()
 
     def _anim_float(self, anim: QPropertyAnimation, cur: float, target: float) -> None:
         anim.stop()
@@ -2405,7 +3091,7 @@ class ChamferedTabButton(QPushButton):
         self.update()
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(44, 44)
+        return QSize(max(44, round(44 + 152 * self._expand_t)), 44)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(44, 44)
@@ -2433,13 +3119,44 @@ class ChamferedTabButton(QPushButton):
             painter.setBrush(QBrush(fill))
             painter.drawRoundedRect(r, 12.0, 12.0)
 
+        # Interpolate icon x from centered (collapsed) -> left-aligned (expanded)
+        iw = max(18, self.iconSize().width())
+        ih = max(18, self.iconSize().height())
         if not self.icon().isNull():
-            iw = max(18, self.iconSize().width())
-            ih = max(18, self.iconSize().height())
             pix = self.icon().pixmap(iw, ih)
-            ix = int(r.center().x() - iw / 2.0)
-            iy = int(r.center().y() - ih / 2.0)
-            painter.drawPixmap(ix, iy, pix)
+            ix_collapsed = r.center().x() - iw / 2.0
+            ix_expanded = r.left() + 12.0
+            ix = ix_collapsed + (ix_expanded - ix_collapsed) * self._expand_t
+            iy = r.center().y() - ih / 2.0
+            painter.drawPixmap(round(ix), round(iy), pix)
+
+        # Smoothly fade in label & shortcut hint as sidebar expands
+        label_alpha = max(0.0, min(1.0, (self._expand_t - 0.18) / 0.65))
+        if label_alpha > 0.02 and self.width() > 96:
+            txt_col = _lerp_color(QColor(_TEXT_MUTED), QColor(_TEXT_PRIMARY), max(self._check_t, self._hover_t * 0.7))
+            txt_col.setAlphaF(label_alpha)
+            painter.setPen(QPen(txt_col))
+            font = QFont(self.font())
+            font.setPointSizeF(9.25)
+            font.setWeight(QFont.Weight.DemiBold if self._check_t > 0.4 else QFont.Weight.Medium)
+            painter.setFont(font)
+            tx = r.left() + 12.0 + iw + 12.0
+            tw = max(0.0, r.right() - tx - 28.0)
+            painter.drawText(QRectF(tx, r.top(), tw, r.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+
+            if self._shortcut_hint and label_alpha > 0.35 and self.width() > 155:
+                sc_col = QColor(_TEXT_DISABLED)
+                sc_col.setAlphaF(label_alpha * 0.85)
+                painter.setPen(QPen(sc_col))
+                sc_font = QFont(self.font())
+                sc_font.setPointSizeF(7.25)
+                sc_font.setBold(True)
+                painter.setFont(sc_font)
+                painter.drawText(
+                    QRectF(r.right() - 26.0, r.top(), 18.0, r.height()),
+                    Qt.AlignVCenter | Qt.AlignRight,
+                    self._shortcut_hint,
+                )
         painter.end()
 
 
@@ -2455,11 +3172,11 @@ class ChamferedModeButton(QPushButton):
         self._hover_t = 0.0
         self._check_t = 1.0 if self.isChecked() else 0.0
         self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
-        self._hover_anim.setDuration(140)
-        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.setDuration(_MOTION_FAST)
+        self._hover_anim.setEasingCurve(_EASE_FLOW)
         self._check_anim = QPropertyAnimation(self, b"checkT", self)
-        self._check_anim.setDuration(180)
-        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim.setDuration(_MOTION_BASE)
+        self._check_anim.setEasingCurve(_EASE_FLOW)
         self.toggled.connect(lambda ch: self._anim_float(self._check_anim, self._check_t, 1.0 if ch else 0.0))
         self.setMinimumHeight(42)
         if is_turbo:
@@ -2557,11 +3274,11 @@ class HexPillButton(QPushButton):
         self._hover_t = 0.0
         self._check_t = 1.0 if self.isChecked() else 0.0
         self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
-        self._hover_anim.setDuration(140)
-        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.setDuration(_MOTION_FAST)
+        self._hover_anim.setEasingCurve(_EASE_FLOW)
         self._check_anim = QPropertyAnimation(self, b"checkT", self)
-        self._check_anim.setDuration(180)
-        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim.setDuration(_MOTION_BASE)
+        self._check_anim.setEasingCurve(_EASE_FLOW)
         self.toggled.connect(lambda ch: self._anim_float(self._check_anim, self._check_t, 1.0 if ch else 0.0))
         self.setMinimumHeight(36)
 
@@ -2657,8 +3374,8 @@ class RadialArcGauge(QWidget):
         self._num_disp: Optional[float] = None
         self._num_suffix = ""
         self._anim = QPropertyAnimation(self, b"progress", self)
-        self._anim.setDuration(340)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setDuration(_MOTION_SLOW)
+        self._anim.setEasingCurve(_EASE_FLOW)
         self._anim_t = 1.0
         self._t_start = 0.0
         self.setMinimumSize(108, 94)
@@ -2894,6 +3611,9 @@ class TelemetryTile(QFrame):
         self._layout.setContentsMargins(dt["tile_mx"], dt["tile_my"], dt["tile_mx"], dt["tile_my"])
 
     def set_accent(self, color: str) -> None:
+        if color == getattr(self, "_rendered_accent", None):
+            return
+        self._rendered_accent = color
         self._accent = color
         self.gauge._accent = QColor(color)
         pix = load_svg_pixmap(self._icon_name, size=16, color=color)
@@ -2908,11 +3628,17 @@ class TelemetryTile(QFrame):
         progress: Optional[float] = None,
         bar_color: Optional[str] = None,
     ) -> None:
-        self.value_lbl.setText(value)
-        self.sub_lbl.setText(subtitle)
-        self.sub_lbl.setVisible(bool(subtitle))
+        if self.value_lbl.text() != value:
+            self.value_lbl.setText(value)
+        if self.sub_lbl.text() != subtitle:
+            self.sub_lbl.setText(subtitle)
+        want_sub = bool(subtitle)
+        if self.sub_lbl.isHidden() == want_sub:
+            self.sub_lbl.setVisible(want_sub)
         dot_col = bar_color or value_color or (self._accent if value != "--" else _TEXT_DISABLED)
-        self.status_dot.setStyleSheet(f"font-size: 7.5pt; color: {dot_col};")
+        if dot_col != getattr(self, "_last_dot_col", None):
+            self._last_dot_col = dot_col
+            self.status_dot.setStyleSheet(f"font-size: 7.5pt; color: {dot_col};")
         short_val = value.replace(" RPM", "\nRPM").replace("Sleeping", "IDLE")
         self.gauge.set_value(progress if progress is not None else 0.0, short_val, bar_color or value_color or self._accent)
 
@@ -3217,14 +3943,23 @@ class OverviewPage(QWidget):
 
         if snap.cpu_temp_c is not None:
             c_col = _temp_color(snap.cpu_temp_c, accent)
+            src = snap.cpu_temp_source or ""
+            if "WMI glitch" in src:
+                cpu_sub = "EC glitch filtered"
+            elif src:
+                cpu_sub = src.split("(")[0].strip() or "Processor package"
+            else:
+                cpu_sub = "Processor package"
             self.tile_cpu.set_reading(
                 f"{snap.cpu_temp_c}°C",
-                "Processor package",
+                cpu_sub,
                 progress=min(1.0, max(0.0, snap.cpu_temp_c / 100.0)),
                 bar_color=c_col,
             )
+            self.tile_cpu.setToolTip(f"CPU temperature source: {src}" if src else "")
         else:
             self.tile_cpu.set_reading("--", "Sensor unavailable")
+            self.tile_cpu.setToolTip("")
 
         if snap.gpu_suspended:
             self.tile_gpu.set_reading("Sleeping", "Power-saving idle", value_color="#F59E0B", progress=0.05, bar_color="#F59E0B")
@@ -3384,18 +4119,305 @@ class OverviewPage(QWidget):
             self._rendered_cap_sig = cap_sig
 
 
+class FanCurveWidget(QWidget):
+    """Interactive QPainter fan curve editor with live temperature crosshair."""
+
+    def __init__(
+        self,
+        on_change: Optional[Callable[[List[CurvePoint]], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._on_change = on_change
+        self._points: List[CurvePoint] = list(SMART_FAN_PRESETS["balanced"]["cpu"])
+        self._critical_c: int = CRITICAL_CPU_C
+        self._live_temp_c: Optional[float] = None
+        self._live_target_pct: Optional[int] = None
+        self._accent = QColor(SERIES_ACCENTS["predator"]["accent"])
+        self._editable: bool = True
+        self._drag_idx: Optional[int] = None
+        self._hover_idx: Optional[int] = None
+        self.setMinimumHeight(210)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def set_accent(self, accent: str) -> None:
+        self._accent = QColor(accent)
+        self.update()
+
+    def set_editable(self, editable: bool) -> None:
+        self._editable = editable
+        self.setCursor(Qt.PointingHandCursor if editable else Qt.ArrowCursor)
+        self.update()
+
+    def set_curve(self, points: Sequence[Sequence[float]], critical_c: int = CRITICAL_CPU_C) -> None:
+        self._points = normalize_curve(points)
+        self._critical_c = critical_c
+        self._drag_idx = None
+        self.update()
+
+    def get_curve(self) -> List[CurvePoint]:
+        return list(self._points)
+
+    def set_live_temp(self, temp_c: Optional[float], target_pct: Optional[int] = None) -> None:
+        if self._live_temp_c == temp_c and self._live_target_pct == target_pct:
+            return
+        self._live_temp_c = temp_c
+        self._live_target_pct = target_pct
+        self.update()
+
+    def _plot_rect(self) -> QRectF:
+        return QRectF(46.0, 22.0, max(120.0, self.width() - 68.0), max(90.0, self.height() - 52.0))
+
+    def _to_screen(self, temp_c: float, pct: float, rect: QRectF) -> QPointF:
+        tx = (max(MIN_TEMP_C, min(MAX_TEMP_C, temp_c)) - MIN_TEMP_C) / float(MAX_TEMP_C - MIN_TEMP_C)
+        py = max(0.0, min(100.0, pct)) / 100.0
+        return QPointF(rect.left() + tx * rect.width(), rect.bottom() - py * rect.height())
+
+    def _from_screen(self, pos: QPointF, rect: QRectF) -> Tuple[int, int]:
+        tx = max(0.0, min(1.0, (pos.x() - rect.left()) / max(1.0, rect.width())))
+        py = max(0.0, min(1.0, (rect.bottom() - pos.y()) / max(1.0, rect.height())))
+        temp_c = int(round(MIN_TEMP_C + tx * (MAX_TEMP_C - MIN_TEMP_C)))
+        pct = int(round(py * 100.0))
+        return temp_c, max(MIN_FAN_PCT, min(100, pct))
+
+    def _hit_test(self, pos: QPointF) -> Optional[int]:
+        rect = self._plot_rect()
+        best_idx: Optional[int] = None
+        best_d2 = 16.0 * 16.0
+        for idx, (t, p) in enumerate(self._points):
+            sp = self._to_screen(t, p, rect)
+            dx = pos.x() - sp.x()
+            dy = pos.y() - sp.y()
+            d2 = dx * dx + dy * dy
+            if d2 <= best_d2:
+                best_d2 = d2
+                best_idx = idx
+        return best_idx
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+        if self._editable and event.button() == Qt.LeftButton:
+            idx = self._hit_test(event.position())
+            if idx is not None:
+                self._drag_idx = idx
+                self._hover_idx = idx
+                self.update()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
+        pos = event.position()
+        if self._drag_idx is not None and self._editable:
+            rect = self._plot_rect()
+            t, p = self._from_screen(pos, rect)
+            idx = self._drag_idx
+            lo = MIN_TEMP_C if idx == 0 else (self._points[idx - 1][0] + 2)
+            hi = MAX_TEMP_C if idx == len(self._points) - 1 else (self._points[idx + 1][0] - 2)
+            t = max(lo, min(hi, t))
+            self._points[idx] = (t, p)
+            self.update()
+            event.accept()
+            return
+        hit = self._hit_test(pos)
+        if hit != self._hover_idx:
+            self._hover_idx = hit
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802
+        if self._drag_idx is not None:
+            self._drag_idx = None
+            self.update()
+            if self._on_change is not None:
+                self._on_change(list(self._points))
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
+        if not self._editable or event.button() != Qt.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
+        pos = event.position()
+        hit = self._hit_test(pos)
+        if hit is not None:
+            if len(self._points) > 2:
+                self._points.pop(hit)
+                self._hover_idx = None
+                self.update()
+                if self._on_change is not None:
+                    self._on_change(list(self._points))
+            event.accept()
+            return
+        rect = self._plot_rect()
+        if rect.contains(pos) and len(self._points) < 8:
+            t, p = self._from_screen(pos, rect)
+            if all(abs(t - pt[0]) >= 2 for pt in self._points):
+                self._points = normalize_curve([*self._points, (t, p)])
+                self.update()
+                if self._on_change is not None:
+                    self._on_change(list(self._points))
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        del event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        surf = _get_surface()
+        rect = self._plot_rect()
+
+        # Plot surface container
+        bg = QColor(surf["input_bg"])
+        border = QColor(surf["border"])
+        p.setPen(QPen(border, 1.0))
+        p.setBrush(bg)
+        p.drawRoundedRect(rect, 10.0, 10.0)
+
+        # Critical thermal zone highlight (100% emergency override)
+        crit_x = self._to_screen(self._critical_c, 0, rect).x()
+        if crit_x < rect.right():
+            crit_rect = QRectF(crit_x, rect.top() + 1.0, rect.right() - crit_x - 1.0, rect.height() - 2.0)
+            crit_col = QColor(_COLOR_RED)
+            crit_col.setAlpha(24)
+            p.setPen(Qt.NoPen)
+            p.setBrush(crit_col)
+            p.drawRect(crit_rect)
+            p.setPen(QPen(QColor(239, 107, 107, 105), 1.0, Qt.DashLine))
+            p.drawLine(QPointF(crit_x, rect.top() + 2.0), QPointF(crit_x, rect.bottom() - 2.0))
+            p.setPen(QColor(239, 107, 107, 190))
+            f_crit = QFont(p.font())
+            f_crit.setPointSizeF(7.0)
+            f_crit.setBold(True)
+            p.setFont(f_crit)
+            p.drawText(QRectF(crit_x - 4, rect.top() - 16, rect.right() - crit_x + 12, 14), Qt.AlignCenter, f"MAX {self._critical_c}°")
+
+        # Grid lines + axis labels
+        grid_pen = QPen(QColor(surf["border"]), 1.0, Qt.DotLine)
+        lbl_font = QFont(p.font())
+        lbl_font.setPointSizeF(7.25)
+        p.setFont(lbl_font)
+        muted = QColor(_TEXT_MUTED)
+        for pct in (0, 25, 50, 75, 100):
+            y = self._to_screen(MIN_TEMP_C, pct, rect).y()
+            if 0 < pct < 100:
+                p.setPen(grid_pen)
+                p.drawLine(QPointF(rect.left() + 1, y), QPointF(rect.right() - 1, y))
+            p.setPen(muted)
+            p.drawText(QRectF(2.0, y - 8.0, 38.0, 16.0), Qt.AlignRight | Qt.AlignVCenter, f"{pct}%")
+
+        for temp in (30, 45, 60, 75, 90, 100):
+            x = self._to_screen(temp, 0, rect).x()
+            if MIN_TEMP_C < temp < MAX_TEMP_C:
+                p.setPen(grid_pen)
+                p.drawLine(QPointF(x, rect.top() + 1), QPointF(x, rect.bottom() - 1))
+            p.setPen(muted)
+            p.drawText(QRectF(x - 18.0, rect.bottom() + 6.0, 36.0, 16.0), Qt.AlignCenter, f"{temp}°")
+
+        # Build curve path (clamped horizontally to full plot width)
+        pts = normalize_curve(self._points)
+        screen_pts: List[QPointF] = []
+        screen_pts.append(self._to_screen(MIN_TEMP_C, pts[0][1], rect))
+        for t, pct in pts:
+            screen_pts.append(self._to_screen(t, pct, rect))
+        screen_pts.append(self._to_screen(MAX_TEMP_C, pts[-1][1], rect))
+
+        line_path = QPainterPath(screen_pts[0])
+        for sp in screen_pts[1:]:
+            line_path.lineTo(sp)
+
+        fill_path = QPainterPath(line_path)
+        fill_path.lineTo(QPointF(rect.right(), rect.bottom()))
+        fill_path.lineTo(QPointF(rect.left(), rect.bottom()))
+        fill_path.closeSubpath()
+
+        grad = QLinearGradient(0.0, rect.top(), 0.0, rect.bottom())
+        top_fill = QColor(self._accent)
+        top_fill.setAlpha(68)
+        bot_fill = QColor(self._accent)
+        bot_fill.setAlpha(6)
+        grad.setColorAt(0.0, top_fill)
+        grad.setColorAt(1.0, bot_fill)
+        p.setPen(Qt.NoPen)
+        p.setBrush(grad)
+        p.drawPath(fill_path)
+
+        stroke_col = QColor(self._accent)
+        if not self._editable:
+            stroke_col.setAlpha(155)
+        p.setPen(QPen(stroke_col, 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(line_path)
+
+        # Live temperature crosshair marker
+        if self._live_temp_c is not None and 5.0 <= self._live_temp_c <= 120.0:
+            lt = max(float(MIN_TEMP_C), min(float(MAX_TEMP_C), self._live_temp_c))
+            lp = self._live_target_pct if self._live_target_pct is not None else interpolate_curve(lt, pts)
+            mp = self._to_screen(lt, lp, rect)
+            guide = QColor(self._accent)
+            guide.setAlpha(105)
+            p.setPen(QPen(guide, 1.0, Qt.DashLine))
+            p.drawLine(QPointF(mp.x(), rect.bottom()), mp)
+            p.drawLine(QPointF(rect.left(), mp.y()), mp)
+            halo = QColor(_COLOR_GREEN if lp < 75 else (_COLOR_AMBER if lp < 92 else _COLOR_RED))
+            dot_col = QColor(halo)
+            halo.setAlpha(60)
+            p.setPen(Qt.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(mp, 10.5, 10.5)
+            p.setBrush(dot_col)
+            p.setPen(QPen(QColor(surf["card"]), 1.5))
+            p.drawEllipse(mp, 4.8, 4.8)
+
+        # Control points
+        active_idx = self._drag_idx if self._drag_idx is not None else self._hover_idx
+        for idx, (t, pct) in enumerate(pts):
+            sp = self._to_screen(t, pct, rect)
+            is_active = idx == active_idx
+            if is_active:
+                glow = QColor(self._accent)
+                glow.setAlpha(65)
+                p.setPen(Qt.NoPen)
+                p.setBrush(glow)
+                p.drawEllipse(sp, 11.0, 11.0)
+            r = 6.2 if is_active else 5.0
+            p.setBrush(QColor("#FFFFFF"))
+            p.setPen(QPen(stroke_col, 2.2))
+            p.drawEllipse(sp, r, r)
+
+            if is_active:
+                badge = f"{t}°C → {pct}%"
+                bx = max(rect.left() + 4.0, min(rect.right() - 78.0, sp.x() - 37.0))
+                by = max(2.0, sp.y() - 28.0)
+                brect = QRectF(bx, by, 74.0, 20.0)
+                p.setBrush(QColor(surf["tile"]))
+                p.setPen(QPen(stroke_col, 1.0))
+                p.drawRoundedRect(brect, 6.0, 6.0)
+                p.setPen(QColor(_TEXT_PRIMARY))
+                bf = QFont(p.font())
+                bf.setPointSizeF(7.25)
+                bf.setBold(True)
+                p.setFont(bf)
+                p.drawText(brect, Qt.AlignCenter, badge)
+
+
 class PerformanceFansPage(QWidget):
-    """Performance & Fans page: tabbed operating profiles, fan curves, and [OC_GPU] tuning."""
+    """Performance & Fans page: tabbed operating profiles, smart fan curves, and [OC_GPU] tuning."""
 
     def __init__(
         self,
         on_power_mode: Callable[[str], None],
         on_fan_mode: Callable[[str, Optional[Dict[str, int]]], None],
+        on_smart_fan_config: Optional[Callable[[bool, str, List[CurvePoint], List[CurvePoint]], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._on_power_mode = on_power_mode
         self._on_fan_mode = on_fan_mode
+        self._on_smart_fan_config = on_smart_fan_config
         self._power_buttons: Dict[str, QPushButton] = {}
         self._rendered_sig: Optional[Tuple[Tuple[str, str], ...]] = None
         self._rendered_oc_sig: Optional[Tuple[Tuple[str, str], ...]] = None
@@ -3404,6 +4426,18 @@ class PerformanceFansPage(QWidget):
         self._dirty_fans: set[str] = set()
         self._last_fan_modes: Dict[str, Optional[str]] = {}
         self._accent = SERIES_ACCENTS["predator"]["accent"]
+
+        # Smart fan curve state
+        sf_cfg = _sanitize_smart_fan_prefs(load_ui_prefs().get("smart_fan"))
+        self._smart_active: bool = bool(sf_cfg["enabled"])
+        self._smart_preset: str = str(sf_cfg["preset"])
+        self._smart_cpu_curve: List[CurvePoint] = normalize_curve(sf_cfg["cpu_points"])
+        self._smart_gpu_curve: List[CurvePoint] = normalize_curve(sf_cfg["gpu_points"])
+        self._curve_channel: str = "cpu"
+        self._last_smart_decision: Optional[SmartFanDecision] = None
+        self._last_cpu_source: Optional[str] = None
+        self._last_gpu_temp: Optional[int] = None
+        self._last_cpu_temp: Optional[int] = None
 
         self._root_layout = QVBoxLayout(self)
         self._root_layout.setContentsMargins(22, 18, 22, 18)
@@ -3446,13 +4480,69 @@ class PerformanceFansPage(QWidget):
         f_btn_row.setSpacing(8)
         self.fan_group = QButtonGroup(self)
         self.fan_buttons: Dict[str, QPushButton] = {}
-        for fmode, label in (("auto", "AUTO"), ("turbo", "MAX / TURBO"), ("custom", "CUSTOM")):
+        for fmode, label in (("auto", "AUTO"), ("turbo", "MAX / TURBO"), ("custom", "CUSTOM"), ("smart", "SMART")):
             btn = HexPillButton(label)
             btn.clicked.connect(lambda checked, fm=fmode: self._handle_fan_mode(fm))
             self.fan_group.addButton(btn)
             self.fan_buttons[fmode] = btn
             f_btn_row.addWidget(btn)
         self.fan_card.vbox.addLayout(f_btn_row)
+
+        # Smart Fan Curve panel (auto-adjusting EMA + hysteresis + critical override)
+        self.smart_panel = QFrame()
+        self.smart_panel.setObjectName("SubPanel")
+        sp_lay = QVBoxLayout(self.smart_panel)
+        sp_lay.setContentsMargins(12, 10, 12, 10)
+        sp_lay.setSpacing(10)
+
+        sp_top = QHBoxLayout()
+        sp_top.setSpacing(6)
+        self.btn_curve_cpu = QPushButton("CPU Curve")
+        self.btn_curve_cpu.setCheckable(True)
+        self.btn_curve_cpu.setChecked(True)
+        self.btn_curve_cpu.clicked.connect(lambda: self._switch_curve_channel("cpu"))
+        self.btn_curve_gpu = QPushButton("GPU Curve")
+        self.btn_curve_gpu.setCheckable(True)
+        self.btn_curve_gpu.clicked.connect(lambda: self._switch_curve_channel("gpu"))
+        self._curve_ch_group = QButtonGroup(self)
+        self._curve_ch_group.addButton(self.btn_curve_cpu)
+        self._curve_ch_group.addButton(self.btn_curve_gpu)
+        sp_top.addWidget(self.btn_curve_cpu)
+        sp_top.addWidget(self.btn_curve_gpu)
+        sp_top.addSpacing(8)
+
+        self.smart_preset_group = QButtonGroup(self)
+        self.smart_preset_btns: Dict[str, QPushButton] = {}
+        for pkey, plbl in (("silent", "Silent"), ("balanced", "Balanced"), ("performance", "Performance"), ("custom", "Custom")):
+            pb = QPushButton(plbl)
+            pb.setCheckable(True)
+            pb.setChecked(pkey == self._smart_preset)
+            if pkey == "custom":
+                pb.setEnabled(False)
+            else:
+                pb.clicked.connect(lambda checked, k=pkey: self._apply_smart_preset(k))
+            self.smart_preset_group.addButton(pb)
+            self.smart_preset_btns[pkey] = pb
+            sp_top.addWidget(pb)
+        sp_top.addStretch(1)
+        self.btn_reset_curve = QPushButton("Reset")
+        self.btn_reset_curve.clicked.connect(self._reset_smart_curve)
+        sp_top.addWidget(self.btn_reset_curve)
+        sp_lay.addLayout(sp_top)
+
+        self.curve_editor = FanCurveWidget(on_change=self._on_curve_edited)
+        self.curve_editor.set_curve(self._smart_cpu_curve, critical_c=CRITICAL_CPU_C)
+        sp_lay.addWidget(self.curve_editor)
+
+        sp_foot = QHBoxLayout()
+        sp_foot.setSpacing(10)
+        self.lbl_smart_status = QLabel("Drag nodes to customize • Double-click plot to add or node to remove.")
+        self.lbl_smart_status.setObjectName("MutedText")
+        self.lbl_smart_status.setWordWrap(True)
+        sp_foot.addWidget(self.lbl_smart_status, 1)
+        sp_lay.addLayout(sp_foot)
+        self.smart_panel.setVisible(self._smart_active)
+        self.fan_card.vbox.addWidget(self.smart_panel)
 
         self.sliders_grid = QGridLayout()
         self.sliders_grid.setHorizontalSpacing(14)
@@ -3463,6 +4553,12 @@ class PerformanceFansPage(QWidget):
         self.lbl_no_fans.setObjectName("MutedText")
         self.lbl_no_fans.hide()
         self.fan_card.vbox.addWidget(self.lbl_no_fans)
+
+        self.lbl_temp_source = QLabel("")
+        self.lbl_temp_source.setObjectName("MutedText")
+        self.lbl_temp_source.setWordWrap(True)
+        self.lbl_temp_source.hide()
+        self.fan_card.vbox.addWidget(self.lbl_temp_source)
 
         apply_row = QHBoxLayout()
         self.lbl_fan_hint = QLabel("Switch to Custom to adjust individual fan speeds.")
@@ -3519,15 +4615,111 @@ class PerformanceFansPage(QWidget):
         for card in (self.power_card, self.fan_card, self.oc_card, self.oc_empty_card):
             card.apply_density(density)
 
+    def _emit_smart_config(self) -> None:
+        if self._on_smart_fan_config is not None:
+            self._on_smart_fan_config(
+                self._smart_active,
+                self._smart_preset,
+                list(self._smart_cpu_curve),
+                list(self._smart_gpu_curve),
+            )
+
+    def _switch_curve_channel(self, channel: str) -> None:
+        self._curve_channel = "gpu" if channel == "gpu" else "cpu"
+        self.btn_curve_cpu.setChecked(self._curve_channel == "cpu")
+        self.btn_curve_gpu.setChecked(self._curve_channel == "gpu")
+        if self._curve_channel == "gpu":
+            self.curve_editor.set_curve(self._smart_gpu_curve, critical_c=CRITICAL_GPU_C)
+        else:
+            self.curve_editor.set_curve(self._smart_cpu_curve, critical_c=CRITICAL_CPU_C)
+        self._refresh_curve_marker()
+
+    def _apply_smart_preset(self, preset: str) -> None:
+        if preset not in SMART_FAN_PRESETS:
+            return
+        self._smart_preset = preset
+        self._smart_cpu_curve = [tuple(pt) for pt in SMART_FAN_PRESETS[preset]["cpu"]]
+        self._smart_gpu_curve = [tuple(pt) for pt in SMART_FAN_PRESETS[preset]["gpu"]]
+        self.smart_preset_btns[preset].setChecked(True)
+        self._switch_curve_channel(self._curve_channel)
+        self._emit_smart_config()
+
+    def _reset_smart_curve(self) -> None:
+        target_preset = self._smart_preset if self._smart_preset in SMART_FAN_PRESETS else "balanced"
+        self._apply_smart_preset(target_preset)
+
+    def _on_curve_edited(self, pts: List[CurvePoint]) -> None:
+        norm = normalize_curve(pts)
+        if self._curve_channel == "gpu":
+            self._smart_gpu_curve = norm
+        else:
+            self._smart_cpu_curve = norm
+        self._smart_preset = "custom"
+        self.smart_preset_btns["custom"].setChecked(True)
+        self._refresh_curve_marker()
+        self._emit_smart_config()
+
+    def _refresh_curve_marker(self) -> None:
+        dec = self._last_smart_decision
+        if self._curve_channel == "gpu":
+            lt = dec.smoothed_gpu_c if (dec and dec.smoothed_gpu_c is not None) else (
+                float(self._last_gpu_temp) if self._last_gpu_temp is not None else None
+            )
+            tp = dec.targets.get("gpu1") if dec else None
+        else:
+            lt = dec.smoothed_cpu_c if (dec and dec.smoothed_cpu_c is not None) else (
+                float(self._last_cpu_temp) if self._last_cpu_temp is not None else None
+            )
+            tp = dec.targets.get("cpu") if dec else None
+        self.curve_editor.set_live_temp(lt, tp)
+
+    def set_smart_fan_state(
+        self,
+        enabled: bool,
+        decision: Optional[SmartFanDecision] = None,
+        *,
+        error: Optional[str] = None,
+    ) -> None:
+        self._smart_active = enabled
+        self._last_smart_decision = decision
+        if self.smart_preset_btns:
+            for pk, pb in self.smart_preset_btns.items():
+                pb.setChecked(pk == self._smart_preset)
+        self.smart_panel.setVisible(enabled)
+        self._refresh_curve_marker()
+        if not enabled:
+            return
+        if error:
+            self.lbl_smart_status.setText(f"Smart fan paused: {error}")
+            return
+        if decision is None:
+            self.lbl_smart_status.setText("Smart Curve active — drag points to tune • Double-click plot to add or node to remove.")
+            return
+        parts: List[str] = []
+        if decision.smoothed_cpu_c is not None:
+            c_tgt = decision.targets.get("cpu")
+            parts.append(f"CPU {decision.smoothed_cpu_c:.0f}°C → {c_tgt}%" if c_tgt is not None else f"CPU {decision.smoothed_cpu_c:.0f}°C")
+        if decision.smoothed_gpu_c is not None:
+            g_tgt = decision.targets.get("gpu1")
+            parts.append(f"GPU {decision.smoothed_gpu_c:.0f}°C → {g_tgt}%" if g_tgt is not None else f"GPU {decision.smoothed_gpu_c:.0f}°C")
+        parts.append(decision.reason)
+        if self._last_cpu_source:
+            parts.append(f"Sensor: {self._last_cpu_source}")
+        self.lbl_smart_status.setText("  •  ".join(parts))
+
     def _apply_custom_fan_speeds(self) -> None:
         speeds = {k: sld.value() for k, (sld, _, _, _) in self._fan_sliders.items()}
         self._dirty_fans.clear()
+        self._smart_active = False
+        self.smart_panel.hide()
         self._on_fan_mode("custom", speeds)
 
     def _handle_fan_mode(self, mode: str) -> None:
         # Switching to custom via pill must NOT send 0% speeds — only switch mode!
         # Users adjust sliders and click "Apply Fan Speeds" to write explicit percentages.
         self._dirty_fans.clear()
+        self._smart_active = (mode == "smart")
+        self.smart_panel.setVisible(self._smart_active)
         self._on_fan_mode(mode, None)
 
     def _on_fan_slider_moved(self, key: str, val: int, pct_lbl: QLabel) -> None:
@@ -3544,6 +4736,7 @@ class PerformanceFansPage(QWidget):
         for btn in self.fan_buttons.values():
             if isinstance(btn, HexPillButton):
                 btn.set_accent(accent)
+        self.curve_editor.set_accent(accent)
 
     def update_state(self, snap: GuiSnapshot, accent: Optional[str] = None) -> None:
         eff_accent = accent or self._accent or SERIES_ACCENTS.get(snap.series, SERIES_ACCENTS["predator"])["accent"]
@@ -3641,14 +4834,29 @@ class PerformanceFansPage(QWidget):
                 self._fan_sliders[fan.key] = (sld, pct_lbl, rpm_lbl, bar)
             self._rendered_fans = fan_keys
 
+        self._last_cpu_source = snap.cpu_temp_source
+        self._last_cpu_temp = snap.cpu_temp_c
+        self._last_gpu_temp = snap.gpu_temp_c
+        if snap.cpu_temp_source:
+            self.lbl_temp_source.setText(f"Verified CPU Sensor: {snap.cpu_temp_source}")
+            self.lbl_temp_source.show()
+        else:
+            self.lbl_temp_source.hide()
+
         has_fans = bool(snap.fans) and snap.driver_loaded
         self.lbl_no_fans.setVisible(not has_fans)
-        for btn in self.fan_buttons.values():
-            btn.setEnabled(has_fans and snap.writable)
+        for fm, btn in self.fan_buttons.items():
+            # Allow viewing/editing the Smart Curve preview even before driver writes are enabled
+            btn.setEnabled(has_fans and (snap.writable or fm == "smart"))
 
         modes_present = {f.mode for f in snap.fans if f.mode}
         any_custom = ("custom" in modes_present)
-        if len(modes_present) == 1:
+        if self._smart_active:
+            self.fan_group.setExclusive(False)
+            for fm, btn in self.fan_buttons.items():
+                btn.setChecked(fm == "smart")
+            self.fan_group.setExclusive(True)
+        elif len(modes_present) == 1:
             only = next(iter(modes_present))
             self.fan_group.setExclusive(False)
             for fm, btn in self.fan_buttons.items():
@@ -3660,16 +4868,26 @@ class PerformanceFansPage(QWidget):
                 btn.setChecked(False)
             self.fan_group.setExclusive(True)
 
-        self.btn_apply_fans.setEnabled(has_fans and snap.writable and any_custom)
+        self.smart_panel.setVisible(self._smart_active)
+        self.curve_editor.set_editable(True)
+        self.btn_apply_fans.setEnabled(has_fans and snap.writable and any_custom and (not self._smart_active))
+        self.btn_apply_fans.setVisible(not self._smart_active)
         if not has_fans:
             self.lbl_fan_hint.hide()
+        elif self._smart_active:
+            self.lbl_fan_hint.setText(
+                "Smart Curve auto-adjusts fans using EMA smoothing, hysteresis, and 100% thermal override."
+            )
+            self.lbl_fan_hint.show()
         elif any_custom:
             self.lbl_fan_hint.setText("Adjust sliders and click Apply Fan Speeds.")
             self.lbl_fan_hint.show()
         else:
             mode_name = next(iter(modes_present)).upper() if len(modes_present) == 1 else "MIXED" if modes_present else "AUTOMATIC"
-            self.lbl_fan_hint.setText(f"Fans are managed by {mode_name} mode — click Custom to set speeds manually.")
+            self.lbl_fan_hint.setText(f"Fans are managed by {mode_name} mode — click Custom or Smart to adjust speeds.")
             self.lbl_fan_hint.show()
+
+        self._refresh_curve_marker()
 
         for fan in snap.fans:
             if fan.key in self._fan_sliders:
@@ -3680,7 +4898,7 @@ class PerformanceFansPage(QWidget):
                     self._dirty_fans.discard(fan.key)
                 self._last_fan_modes[fan.key] = fan.mode
 
-                sld.setEnabled(snap.writable and is_fan_custom)
+                sld.setEnabled(snap.writable and is_fan_custom and (not self._smart_active))
                 # Sync slider from external custom speed changes unless user is actively dragging/dirty
                 if is_fan_custom and fan.pct is not None and not sld.isSliderDown() and fan.key not in self._dirty_fans:
                     if sld.value() != fan.pct:
@@ -4375,11 +5593,11 @@ class EffectTileButton(QPushButton):
         self._hover_t = 0.0
         self._check_t = 1.0 if self.isChecked() else 0.0
         self._hover_anim = QPropertyAnimation(self, b"hoverT", self)
-        self._hover_anim.setDuration(140)
-        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.setDuration(_MOTION_FAST)
+        self._hover_anim.setEasingCurve(_EASE_FLOW)
         self._check_anim = QPropertyAnimation(self, b"checkT", self)
-        self._check_anim.setDuration(180)
-        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._check_anim.setDuration(_MOTION_BASE)
+        self._check_anim.setEasingCurve(_EASE_FLOW)
         self.toggled.connect(lambda ch: self._anim_float(self._check_anim, self._check_t, 1.0 if ch else 0.0))
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
@@ -4554,8 +5772,8 @@ class ColorSwatchDot(QPushButton):
         self._selected = False
         self._ring_t = 0.0
         self._ring_anim = QPropertyAnimation(self, b"ringT", self)
-        self._ring_anim.setDuration(150)
-        self._ring_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._ring_anim.setDuration(_MOTION_FAST)
+        self._ring_anim.setEasingCurve(_EASE_FLOW)
         self._hovered = False
         self.setFixedSize(32, 32)
         self.setCursor(Qt.PointingHandCursor)
@@ -5389,6 +6607,10 @@ class LightingPage(QWidget):
         mode = self.cmb_mode.currentData() or "static"
         is_by_zone = mode == "static" and self._zone_mode_custom
         border_base = _get_surface()["border_strong"]
+        sig = (active, mode, is_by_zone, self._selected_zone, tuple(self.zone_colors), border_base)
+        if sig == getattr(self, "_last_swatch_sig", None):
+            return
+        self._last_swatch_sig = sig
 
         for idx, btn in enumerate(self.zone_btns):
             r, g, b = self.zone_colors[idx]
@@ -5935,7 +7157,11 @@ class LightingPage(QWidget):
             self.zones_widget.setVisible(False)
             self.chk_sync.setVisible(False)
         else:
-            self._sync_rgb_ui_state()
+            cur_mode = self.cmb_mode.currentData() or "static"
+            ui_sig = (cur_mode, self._zone_mode_custom, self._selected_zone, snap.keyboard_mode, _get_surface().get("border_strong"))
+            if ui_sig != getattr(self, "_last_rgb_ui_sig", None):
+                self._last_rgb_ui_sig = ui_sig
+                self._sync_rgb_ui_state()
         if is_zoned and len(self.zone_btns) == 4:
             self.zone_btns[3].setVisible(snap.zone_count != 3)
         self.btn_apply_rgb.setEnabled(snap.writable)
@@ -5991,13 +7217,16 @@ class LightingPage(QWidget):
         self.lb_card.setVisible(snap.has_lightbar)
         self.btn_apply_lb.setEnabled(bool(snap.lightbar_writable or snap.writable))
 
-        # Hide outer tab bar completely when only 1 tab is visible
+        # Hide outer tab bar completely when only 1 tab is visible (cache to avoid re-polishing tree!)
         visible_tabs = sum(1 for i in range(self.lighting_tabs.count()) if self.lighting_tabs.isTabVisible(i))
-        self.lighting_tabs.tabBar().setVisible(visible_tabs > 1)
-        if visible_tabs <= 1:
-            self.lighting_tabs.setStyleSheet("QTabWidget::pane { border: none; background: transparent; padding: 0; }")
-        else:
-            self.lighting_tabs.setStyleSheet("")
+        single_tab = visible_tabs <= 1
+        if single_tab != getattr(self, "_last_single_tab", None):
+            self._last_single_tab = single_tab
+            self.lighting_tabs.tabBar().setVisible(not single_tab)
+            if single_tab:
+                self.lighting_tabs.setStyleSheet("QTabWidget::pane { border: none; background: transparent; padding: 0; }")
+            else:
+                self.lighting_tabs.setStyleSheet("")
 
         self._refresh_preview()
 
@@ -6748,6 +7977,14 @@ class DiagnosticsPage(QWidget):
     def _set_health(self, key: str, label: str, color: str) -> None:
         if key not in self._health_pills:
             return
+        cache = getattr(self, "_health_state_cache", None)
+        if cache is None:
+            cache = {}
+            self._health_state_cache = cache
+        state = (label, color)
+        if cache.get(key) == state:
+            return
+        cache[key] = state
         pill, dot, v_lbl = self._health_pills[key]
         dot.setStyleSheet(f"font-size: 8pt; color: {color};")
         v_lbl.setText(label)
@@ -6920,6 +8157,8 @@ class PredatorSenseWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.adapter = GuiBackendAdapter(backend=backend, sysfs_root=sysfs_root)
+        self._smart_fan = SmartFanController()
+        self._smart_fan_cfg: Dict[str, Any] = _sanitize_smart_fan_prefs(load_ui_prefs().get("smart_fan"))
         self._current_series: Optional[str] = None
         self._auto_start = auto_start
         self._force_quit = False
@@ -6940,29 +8179,75 @@ class PredatorSenseWindow(QMainWindow):
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        # Slim Left Icon Rail (~64px, #141616) matching the reference design system
+        # Responsive Expandable / Collapsible Sidebar (click logo to toggle; auto-adapts to width!)
+        self._sidebar_collapsed_w = 64
+        self._sidebar_expanded_w = 216
+        self._sidebar_auto_breakpoint = 1220
+        self._sidebar_expanded: bool = False
+        self._sidebar_manual_override: Optional[bool] = None
+        self._last_auto_expanded: bool = False
+        self._sidebar_anim_w: int = self._sidebar_collapsed_w
+
         self.sidebar = QFrame()
         self.sidebar.setObjectName("Sidebar")
-        self.sidebar.setFixedWidth(64)
+        self.sidebar.setFixedWidth(self._sidebar_collapsed_w)
         sb_lay = QVBoxLayout(self.sidebar)
         sb_lay.setContentsMargins(10, 14, 10, 14)
-        sb_lay.setSpacing(10)
-        sb_lay.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        sb_lay.setSpacing(8)
+        sb_lay.setAlignment(Qt.AlignTop)
 
-        logo_wrap = QFrame()
-        logo_wrap.setFixedSize(44, 44)
-        logo_wrap.setObjectName("MetricTile")
-        lw_lay = QHBoxLayout(logo_wrap)
+        self._sidebar_anim = QPropertyAnimation(self, b"sidebarWidth", self)
+        self._sidebar_anim.setDuration(_MOTION_BASE)
+        self._sidebar_anim.setEasingCurve(_EASE_FLOW)
+
+        # Clickable PredatorSense Logo toggles sidebar expand / collapse
+        self.btn_logo_toggle = QPushButton()
+        self.btn_logo_toggle.setObjectName("LogoToggle")
+        self.btn_logo_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_logo_toggle.setFixedHeight(44)
+        self.btn_logo_toggle.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_logo_toggle.setToolTip("Expand / collapse sidebar")
+        self.btn_logo_toggle.setAccessibleName("Toggle sidebar")
+        self.btn_logo_toggle.setStyleSheet(
+            "QPushButton#LogoToggle { background: transparent; border: none; padding: 0; border-radius: 12px; }"
+            "QPushButton#LogoToggle:hover { background: rgba(255,255,255,0.05); }"
+        )
+        self.btn_logo_toggle.clicked.connect(self.toggle_sidebar)
+
+        lw_lay = QHBoxLayout(self.btn_logo_toggle)
         lw_lay.setContentsMargins(0, 0, 0, 0)
+        lw_lay.setSpacing(10)
+        self._logo_tile = QFrame()
+        self._logo_tile.setFixedSize(44, 44)
+        self._logo_tile.setObjectName("MetricTile")
+        self._logo_tile.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lt_lay = QHBoxLayout(self._logo_tile)
+        lt_lay.setContentsMargins(0, 0, 0, 0)
         self.lbl_logo = QLabel()
         self.lbl_logo.setFixedSize(26, 26)
         self.lbl_logo.setAlignment(Qt.AlignCenter)
         logo_pix = load_svg_pixmap("org.predatorsense.PredatorSense.svg", size=26)
         if not logo_pix.isNull():
             self.lbl_logo.setPixmap(logo_pix)
-        lw_lay.addWidget(self.lbl_logo, 0, Qt.AlignCenter)
-        sb_lay.addWidget(logo_wrap, 0, Qt.AlignHCenter)
-        sb_lay.addSpacing(12)
+        lt_lay.addWidget(self.lbl_logo, 0, Qt.AlignCenter)
+        lw_lay.addWidget(self._logo_tile, 0, Qt.AlignVCenter)
+
+        self._rail_brand_wrap = QWidget()
+        self._rail_brand_wrap.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        rb_lay = QVBoxLayout(self._rail_brand_wrap)
+        rb_lay.setContentsMargins(0, 0, 4, 0)
+        rb_lay.setSpacing(1)
+        self._rail_brand_lbl = QLabel("PredatorSense")
+        self._rail_brand_lbl.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 9.75pt; font-weight: 700; background: transparent;")
+        self._rail_brand_sub = QLabel("PREDATOR")
+        self._rail_brand_sub.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 6.75pt; font-weight: 700; letter-spacing: 0.9px; background: transparent;")
+        rb_lay.addWidget(self._rail_brand_lbl)
+        rb_lay.addWidget(self._rail_brand_sub)
+        self._rail_brand_wrap.hide()
+        lw_lay.addWidget(self._rail_brand_wrap, 1, Qt.AlignVCenter)
+
+        sb_lay.addWidget(self.btn_logo_toggle)
+        sb_lay.addSpacing(10)
 
         self.nav_group = QButtonGroup(self)
         self.nav_buttons: List[Tuple[QPushButton, str]] = []
@@ -6974,39 +8259,97 @@ class PredatorSenseWindow(QMainWindow):
             ("Diagnostics", "nav-diagnostics.svg"),
         ]
         for idx, (label, icon_name) in enumerate(nav_specs):
-            btn = ChamferedTabButton(label)
+            btn = ChamferedTabButton(label, shortcut_hint=str(idx + 1))
             btn.setIconSize(QSize(20, 20))
+            btn.setToolTip(f"{label}  (Ctrl+{idx + 1})")
             btn.clicked.connect(lambda checked, i=idx: self._select_page(i))
+            btn.installEventFilter(self)
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append((btn, icon_name))
-            sb_lay.addWidget(btn, 0, Qt.AlignHCenter)
+            sb_lay.addWidget(btn)
 
         sb_lay.addStretch(1)
 
-        # Compact live status dot anchored at the bottom of the left icon rail (replaces redundant topbar)
+        # Compact live status footer at bottom of sidebar (dot when collapsed, dot + model/status when expanded)
+        self._rail_status_wrap = QWidget()
+        rs_lay = QHBoxLayout(self._rail_status_wrap)
+        rs_lay.setContentsMargins(0, 4, 4, 2)
+        rs_lay.setSpacing(8)
         self._rail_status_dot = QLabel("●")
         self._rail_status_dot.setAlignment(Qt.AlignCenter)
-        self._rail_status_dot.setFixedSize(36, 36)
+        self._rail_status_dot.setFixedSize(44, 28)
         self._rail_status_dot.setStyleSheet(f"font-size: 9pt; color: {_TEXT_DISABLED};")
         self._rail_status_dot.setToolTip("Initializing...")
-        sb_lay.addWidget(self._rail_status_dot, 0, Qt.AlignHCenter)
+        rs_lay.addWidget(self._rail_status_dot, 0, Qt.AlignVCenter)
 
-        # Gliding vertical #D7FEFA indicator pill on left edge of active icon
+        self._rail_status_txt_wrap = QWidget()
+        rst_lay = QVBoxLayout(self._rail_status_txt_wrap)
+        rst_lay.setContentsMargins(0, 0, 0, 0)
+        rst_lay.setSpacing(0)
+        self._rail_model_lbl = QLabel("Detecting...")
+        self._rail_model_lbl.setStyleSheet(f"color: {_TEXT_SECONDARY}; font-size: 7.75pt; font-weight: 600;")
+        self._rail_conn_lbl = QLabel("Initializing")
+        self._rail_conn_lbl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 7pt;")
+        rst_lay.addWidget(self._rail_model_lbl)
+        rst_lay.addWidget(self._rail_conn_lbl)
+        self._rail_status_txt_wrap.hide()
+        rs_lay.addWidget(self._rail_status_txt_wrap, 1, Qt.AlignVCenter)
+        sb_lay.addWidget(self._rail_status_wrap)
+
+        # Gliding vertical indicator pill on left edge of active icon (synced with page transition)
         self._nav_indicator = QFrame(self.sidebar)
         self._nav_indicator.setFixedSize(4, 24)
         self._nav_indicator.setStyleSheet("background-color: #D7FEFA; border-radius: 2px;")
         self._nav_indicator.move(0, 88)
         self._nav_indicator.raise_()
         self._nav_ind_anim = QPropertyAnimation(self._nav_indicator, b"pos", self)
-        self._nav_ind_anim.setDuration(220)
-        self._nav_ind_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._nav_ind_anim.setDuration(_MOTION_BASE)
+        self._nav_ind_anim.setEasingCurve(_EASE_FLOW)
 
         shell.addWidget(self.sidebar)
 
-        # Right content column: full-height stacked pages (no redundant topbar)
+        # Right content column: slim centered top search pill + full-height stacked pages
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(0)
+
+        self._search_strip = QWidget()
+        ss_lay = QHBoxLayout(self._search_strip)
+        ss_lay.setContentsMargins(20, 12, 20, 2)
+        ss_lay.setSpacing(0)
+        ss_lay.addStretch(1)
+
+        self.btn_top_search = QPushButton()
+        self.btn_top_search.setObjectName("TopSearchPill")
+        self.btn_top_search.setCursor(Qt.PointingHandCursor)
+        self.btn_top_search.setFixedHeight(36)
+        self.btn_top_search.setMinimumWidth(280)
+        self.btn_top_search.setMaximumWidth(460)
+        self.btn_top_search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_top_search.setToolTip("Search settings, lighting, themes, and actions  (Ctrl+K)")
+        self.btn_top_search.setAccessibleName("Search settings (Ctrl+K)")
+        self.btn_top_search.clicked.connect(self.open_command_palette)
+
+        ts_lay = QHBoxLayout(self.btn_top_search)
+        ts_lay.setContentsMargins(14, 0, 8, 0)
+        ts_lay.setSpacing(8)
+        self._ts_icon = QLabel("⌕")
+        self._ts_icon.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._ts_icon.setStyleSheet(f"font-size: 12pt; color: {_TEXT_MUTED}; background: transparent;")
+        self._ts_text = QLabel("Search settings, lighting, themes…")
+        self._ts_text.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._ts_text.setStyleSheet(f"font-size: 8.75pt; color: {_TEXT_MUTED}; background: transparent;")
+        self._ts_kbd = QLabel("Ctrl+K")
+        self._ts_kbd.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._ts_kbd.setFixedHeight(22)
+        self._ts_kbd.setAlignment(Qt.AlignCenter)
+        ts_lay.addWidget(self._ts_icon, 0, Qt.AlignVCenter)
+        ts_lay.addWidget(self._ts_text, 1, Qt.AlignVCenter)
+        ts_lay.addWidget(self._ts_kbd, 0, Qt.AlignVCenter)
+
+        ss_lay.addWidget(self.btn_top_search, 2)
+        ss_lay.addStretch(1)
+        right_col.addWidget(self._search_strip)
 
         # Legacy attribute stubs kept off-screen so existing callers/tests stay compatible
         self.topbar = QFrame(self)
@@ -7023,7 +8366,11 @@ class PredatorSenseWindow(QMainWindow):
         # Stacked Pages
         self.pages = QStackedWidget()
         self.overview_page = OverviewPage(self._on_power_mode, self._on_setup_pkexec)
-        self.perf_page = PerformanceFansPage(self._on_power_mode, self._on_fan_mode)
+        self.perf_page = PerformanceFansPage(
+            self._on_power_mode,
+            self._on_fan_mode,
+            on_smart_fan_config=self._on_smart_fan_config,
+        )
         self.lighting_page = LightingPage(self.adapter, self._show_error)
         self.settings_page = SystemSettingsPage(
             self._on_toggle, self._on_gpu_mode, self._on_setting_value, self._on_appearance_changed
@@ -7052,10 +8399,308 @@ class PredatorSenseWindow(QMainWindow):
         self._gui_notifier: Optional[QSocketNotifier] = None
         self._init_raise_socket()
         self._init_tray()
+        self._init_shortcuts()
 
         self._select_page(0)
         self._apply_series_theme("predator", force=True)
         self.refresh_status()
+
+    def _init_shortcuts(self) -> None:
+        """Register global keyboard navigation shortcuts and the Ctrl+K search palette."""
+        self._shortcuts: List[QShortcut] = []
+
+        def _bind(seq: str, fn: Callable[[], None]) -> None:
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+            self._shortcuts.append(sc)
+
+        _bind("Ctrl+K", self.open_command_palette)
+        _bind("Ctrl+P", self.open_command_palette)
+        for i in range(5):
+            _bind(f"Ctrl+{i + 1}", lambda idx=i: self._select_page(idx))
+            _bind(f"Alt+{i + 1}", lambda idx=i: self._select_page(idx))
+        _bind("Ctrl+Tab", lambda: self._select_page((self.pages.currentIndex() + 1) % self.pages.count()))
+        _bind("Ctrl+Shift+Tab", lambda: self._select_page((self.pages.currentIndex() - 1) % self.pages.count()))
+        _bind("Ctrl+Backtab", lambda: self._select_page((self.pages.currentIndex() - 1) % self.pages.count()))
+        _bind("Ctrl+R", self.refresh_status)
+        _bind("F5", self.refresh_status)
+        _bind("Ctrl+Q", self.quit_application)
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
+        if event.type() == QEvent.KeyPress:
+            nav_list = [b for b, _ in getattr(self, "nav_buttons", [])]
+            if obj in nav_list:
+                idx = nav_list.index(obj)
+                key = event.key()
+                if key in (Qt.Key_Down, Qt.Key_Right):
+                    nxt = (idx + 1) % len(nav_list)
+                    nav_list[nxt].setFocus()
+                    self._select_page(nxt)
+                    return True
+                if key in (Qt.Key_Up, Qt.Key_Left):
+                    prv = (idx - 1) % len(nav_list)
+                    nav_list[prv].setFocus()
+                    self._select_page(prv)
+                    return True
+                if key == Qt.Key_Home:
+                    nav_list[0].setFocus()
+                    self._select_page(0)
+                    return True
+                if key == Qt.Key_End:
+                    nav_list[-1].setFocus()
+                    self._select_page(len(nav_list) - 1)
+                    return True
+                if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+                    self._select_page(idx)
+                    return True
+        return super().eventFilter(obj, event)
+
+    def _jump_to(
+        self,
+        page_idx: int,
+        *,
+        tab_widget: Optional[QTabWidget] = None,
+        tab_idx: Optional[int] = None,
+        highlight: Optional[QWidget] = None,
+    ) -> None:
+        self._select_page(page_idx)
+        if tab_widget is not None and tab_idx is not None:
+            if 0 <= tab_idx < tab_widget.count() and tab_widget.isTabVisible(tab_idx):
+                tab_widget.setCurrentIndex(tab_idx)
+        if highlight is not None:
+            scroll = self.pages.widget(page_idx)
+            scroll_area = scroll if isinstance(scroll, QScrollArea) else None
+            accent = self._effective_accent()
+            QTimer.singleShot(80, lambda w=highlight, a=accent, s=scroll_area: pulse_highlight_widget(w, a, s))
+
+    def _set_surface_from_palette(self, key: str) -> None:
+        idx = self.settings_page.cmb_surface_style.findData(key)
+        if idx >= 0:
+            self.settings_page.cmb_surface_style.setCurrentIndex(idx)
+        else:
+            prefs = load_ui_prefs()
+            prefs["surface_style"] = key
+            save_ui_prefs(prefs)
+            self._on_appearance_changed()
+        self._jump_to(3, tab_widget=self.settings_page.settings_tabs, tab_idx=2, highlight=self.settings_page.cmb_surface_style)
+
+    def _build_search_entries(self) -> List[SearchEntry]:
+        ov, pf, lt, st, dg = (
+            self.overview_page,
+            self.perf_page,
+            self.lighting_page,
+            self.settings_page,
+            self.diag_page,
+        )
+        entries: List[SearchEntry] = [
+            # Pages
+            SearchEntry("page.overview", "Overview", "Live temperatures, fan speeds, and active profile", "Page",
+                        ("home", "dashboard", "temp", "temperature", "cpu", "gpu", "battery", "status"),
+                        lambda: self._jump_to(0, highlight=ov.telem_card), "Ctrl+1"),
+            SearchEntry("page.perf", "Performance & Fans", "Power modes, custom fan control, and GPU tuning", "Page",
+                        ("thermal", "cooling", "rpm", "overclock", "speed", "fans"),
+                        lambda: self._jump_to(1, tab_widget=pf.perf_tabs, tab_idx=0, highlight=pf.fan_card), "Ctrl+2"),
+            SearchEntry("page.lighting", "Lighting", "Keyboard RGB colors, zones, effects, and lightbar", "Page",
+                        ("rgb", "keyboard", "color", "colour", "backlight", "led", "light", "keys"),
+                        lambda: self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.preview_card), "Ctrl+3"),
+            SearchEntry("page.settings", "System Settings", "Charge limiter, GPU mode, hotkeys, and appearance", "Page",
+                        ("preferences", "config", "options", "hardware", "utilities"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st.toggles_card), "Ctrl+4"),
+            SearchEntry("page.diag", "Diagnostics", "Serial number, SNID, permissions, and raw report", "Page",
+                        ("debug", "logs", "info", "health", "driver", "daemon", "wmi"),
+                        lambda: self._jump_to(4, tab_widget=dg.diag_tabs, tab_idx=0, highlight=dg.identity_card), "Ctrl+5"),
+
+            # Operating profiles
+            SearchEntry("mode.eco", "Operating Profile: Eco", "Maximum battery life and lowest power use", "Performance",
+                        ("power", "battery saver", "saving", "low power", "eco"),
+                        lambda: (self._on_power_mode("eco"), self._jump_to(0, highlight=ov.power_card))),
+            SearchEntry("mode.quiet", "Operating Profile: Quiet", "Whisper-quiet fans and low heat", "Performance",
+                        ("power", "silent", "quiet", "night", "low noise"),
+                        lambda: (self._on_power_mode("quiet"), self._jump_to(0, highlight=ov.power_card))),
+            SearchEntry("mode.balanced", "Operating Profile: Balanced / Default", "Balanced performance, noise, and battery", "Performance",
+                        ("power", "default", "normal", "balanced", "auto"),
+                        lambda: (self._on_power_mode("balanced"), self._jump_to(0, highlight=ov.power_card))),
+            SearchEntry("mode.extreme", "Operating Profile: Extreme / Performance", "High performance for gaming and heavy loads", "Performance",
+                        ("power", "performance", "gaming", "extreme", "fast"),
+                        lambda: (self._on_power_mode("extreme"), self._jump_to(0, highlight=ov.power_card))),
+            SearchEntry("mode.turbo", "Operating Profile: Turbo", "Maximum CPU/GPU performance and cooling", "Performance",
+                        ("power", "turbo", "boost", "max", "overdrive", "gaming"),
+                        lambda: (self._on_power_mode("turbo"), self._jump_to(0, highlight=ov.power_card))),
+
+            # Fan controls
+            SearchEntry("fan.auto", "Fans: Auto Mode", "Let firmware manage fan speeds automatically", "Performance",
+                        ("fan", "cooling", "rpm", "auto", "automatic"),
+                        lambda: (self._on_fan_mode("auto", None), self._jump_to(1, tab_widget=pf.perf_tabs, tab_idx=0, highlight=pf.fan_card))),
+            SearchEntry("fan.turbo", "Fans: Max / Turbo Speed", "Run cooling fans at maximum speed", "Performance",
+                        ("fan", "max", "full", "cooling", "turbo", "loud", "boost"),
+                        lambda: (self._on_fan_mode("turbo", None), self._jump_to(1, tab_widget=pf.perf_tabs, tab_idx=0, highlight=pf.fan_card))),
+            SearchEntry("fan.custom", "Fans: Custom Speed Sliders", "Set manual CPU and GPU fan speed percentages", "Performance",
+                        ("fan", "custom", "manual", "slider", "percentage", "rpm"),
+                        lambda: self._jump_to(1, tab_widget=pf.perf_tabs, tab_idx=0, highlight=pf.fan_card)),
+            SearchEntry("fan.smart", "Fans: Smart Auto Curve", "Adaptive temperature curve with smoothing and hysteresis", "Performance",
+                        ("fan", "smart", "curve", "auto curve", "intelligent", "adaptive", "silent", "balanced", "hysteresis", "temperature", "temp"),
+                        lambda: (self._on_fan_mode("smart", None), self._jump_to(1, tab_widget=pf.perf_tabs, tab_idx=0, highlight=pf.smart_panel))),
+            SearchEntry("perf.gpu_oc", "Graphics & Overclock Profiles", "View detected GPUs and factory OC offsets", "Performance",
+                        ("gpu", "overclock", "oc", "vram", "clock", "nvidia", "graphics"),
+                        lambda: self._jump_to(1, tab_widget=pf.perf_tabs, tab_idx=1, highlight=pf.tab_oc)),
+
+            # Hardware settings
+            SearchEntry("set.charge_limit", "80% Battery Charge Limit", "Cap charging at 80% to preserve battery health", "Setting",
+                        ("charge", "limiter", "battery", "80%", "threshold", "cap", "health", "charging"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._toggle_rows.get("battery_charge_limit", st.toggles_card))),
+            SearchEntry("set.gpu_mode", "Graphics Mode (GPU MUX)", "Switch between Optimus, MSHybrid, and Discrete GPU", "Setting",
+                        ("gpu", "mux", "optimus", "mshybrid", "discrete", "dgpu", "igpu", "nvidia", "switch graphics", "reboot"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st.gpu_card)),
+            SearchEntry("set.boot_sound", "Startup Sound & Logo", "Control Predator boot audio and startup logo", "Setting",
+                        ("boot", "sound", "logo", "startup", "audio", "animation", "power on"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._enum_rows.get("boot_sound_logo", st.toggles_card))),
+            SearchEntry("set.turbo_led", "Turbo Button Light", "Toggle illumination on the Turbo / Mode key", "Setting",
+                        ("turbo", "led", "light", "button", "indicator", "mode key"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._toggle_rows.get("turbo_led", st.toggles_card))),
+            SearchEntry("set.lcd_od", "LCD Overdrive", "Reduce screen pixel response time for gaming", "Setting",
+                        ("lcd", "overdrive", "display", "screen", "refresh", "blur", "response"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._toggle_rows.get("lcd_overdrive", st.toggles_card))),
+            SearchEntry("set.kbd_timeout", "Auto-Dim Keyboard Backlight (30s)", "Turn off keyboard lights after 30 seconds idle", "Setting",
+                        ("timeout", "30s", "auto dim", "idle", "sleep", "keyboard", "backlight"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._toggle_rows.get("kbd_timeout_30s", st.toggles_card))),
+            SearchEntry("set.win_lock", "Disable Windows / Super Key", "Lock Super/Windows key while gaming", "Setting",
+                        ("windows", "win", "super", "lock", "disable", "meta", "gaming"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._toggle_rows.get("win_key_lock", st.toggles_card))),
+            SearchEntry("set.usb_charge", "Power-Off USB Charging", "Charge devices over USB while laptop is off", "Setting",
+                        ("usb", "charging", "power off", "sleep", "phone", "port"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=0, highlight=st._toggle_rows.get("usb_charging", st.toggles_card))),
+
+            # Desktop & Appearance
+            SearchEntry("desk.hotkey", "Predator Key Shortcut Launcher", "Open or focus PredatorSense with the Predator key", "Setting",
+                        ("hotkey", "predator key", "launch", "shortcut", "xf86launch3", "prog3", "ps key"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=1, highlight=st.hotkey_card)),
+            SearchEntry("desk.tray", "Minimize to System Tray on Close", "Keep app running in the tray when closed", "Setting",
+                        ("tray", "minimize", "close", "background", "system tray"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=1, highlight=st.chk_minimize_tray)),
+            SearchEntry("desk.autostart", "Start PredatorSense on Login", "Launch minimized automatically at login", "Setting",
+                        ("autostart", "startup", "login", "boot", "launch automatically"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=1, highlight=st.chk_login_autostart)),
+            SearchEntry("app.surface", "Surface Style / Theme", "Switch between Matte Ice, Deep Slate, Warm Matte, and OLED", "Theme",
+                        ("theme", "surface", "style", "dark", "black", "color scheme", "appearance"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=2, highlight=st.cmb_surface_style)),
+            SearchEntry("theme.oled", "Theme: OLED Pure Black", "True #000000 zero-emission pure black vibes", "Theme",
+                        ("oled", "pure black", "amoled", "black", "pitch black", "true black", "dark theme", "vibe"),
+                        lambda: self._set_surface_from_palette("oled")),
+            SearchEntry("theme.matte_ice", "Theme: Matte Ice", "Signature #1A1D1D matte charcoal with Ice Mint", "Theme",
+                        ("matte", "ice", "default", "charcoal", "grey", "gray", "mint"),
+                        lambda: self._set_surface_from_palette("true_black")),
+            SearchEntry("theme.deep_slate", "Theme: Deep Slate", "Cool slate dark surfaces", "Theme",
+                        ("slate", "obsidian", "blue dark", "cool"),
+                        lambda: self._set_surface_from_palette("obsidian")),
+            SearchEntry("theme.warm_matte", "Theme: Warm Matte", "Warm neutral dark graphite surfaces", "Theme",
+                        ("warm", "gunmetal", "graphite", "neutral"),
+                        lambda: self._set_surface_from_palette("gunmetal")),
+            SearchEntry("app.accent", "Accent Color", "Customize highlight color across buttons and gauges", "Theme",
+                        ("accent", "color", "colour", "ice mint", "crimson", "teal", "blue", "violet", "amber"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=2, highlight=st.appearance_card)),
+            SearchEntry("app.density", "Layout Density", "Switch between Comfortable and Compact spacing", "Theme",
+                        ("density", "compact", "comfortable", "spacing", "padding", "size"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=2, highlight=st.cmb_density)),
+            SearchEntry("app.animations", "Smooth UI Animations", "Enable or disable transitions, gauges, and fades", "Theme",
+                        ("animations", "motion", "smooth", "fade", "transitions", "reduce motion", "effects"),
+                        lambda: self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=2, highlight=st.chk_ui_animations)),
+            SearchEntry("app.reset", "Reset Appearance to Default", "Restore default theme, accent, density, and motion", "Action",
+                        ("reset", "default theme", "restore appearance"),
+                        lambda: (st._reset_appearance(), self._jump_to(3, tab_widget=st.settings_tabs, tab_idx=2, highlight=st.appearance_card))),
+
+            # Lighting effects & controls
+            SearchEntry("rgb.zones", "Keyboard Zones (Whole vs By Zone)", "Color all keys together or customize Zone 1–4 individually", "Lighting",
+                        ("zone", "zones", "4zone", "four zone", "split", "whole keyboard", "individual"),
+                        lambda: (self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.preview_card), lt._set_zone_edit_mode(True))),
+            SearchEntry("rgb.brightness", "Keyboard Brightness", "Adjust keyboard RGB intensity from Off to 100%", "Lighting",
+                        ("brightness", "dim", "bright", "intensity", "backlight", "level"),
+                        lambda: self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.sld_bright)),
+            SearchEntry("rgb.presets", "Lighting Presets & Quick Looks", "Save, load, or apply Cyber, Ice, Lava, Emerald, White", "Lighting",
+                        ("preset", "presets", "quick look", "cyber", "lava", "emerald", "ice", "white", "save"),
+                        lambda: self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.cmb_presets)),
+            SearchEntry("rgb.auto_apply", "Auto-Apply Lighting Live", "Send lighting changes to keyboard automatically", "Lighting",
+                        ("auto apply", "live", "instant", "real time", "keyboard"),
+                        lambda: self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.chk_auto_apply)),
+
+            # Diagnostics & global actions
+            SearchEntry("diag.serial", "Serial Number & SNID", "View or copy Acer Serial Number and SNID", "Action",
+                        ("serial", "snid", "service tag", "model", "bios", "identity", "warranty"),
+                        lambda: self._jump_to(4, tab_widget=dg.diag_tabs, tab_idx=0, highlight=dg.identity_card)),
+            SearchEntry("diag.raw", "Technical Details / Raw Report", "Inspect full driver, WMI, and permission diagnostics", "Action",
+                        ("raw", "report", "export", "copy", "logs", "debug", "technical", "permissions"),
+                        lambda: self._jump_to(4, tab_widget=dg.diag_tabs, tab_idx=1, highlight=dg.txt_raw_report)),
+            SearchEntry("act.refresh", "Refresh Hardware Status", "Poll sensors, fans, battery, and settings now", "Action",
+                        ("refresh", "reload", "sync", "poll", "update"),
+                        self.refresh_status, "Ctrl+R"),
+            SearchEntry("act.quit", "Quit PredatorSense", "Close app completely instead of minimizing to tray", "Action",
+                        ("quit", "exit", "close", "stop"),
+                        self.quit_application, "Ctrl+Q"),
+        ]
+
+        # Add only lighting effect tiles supported on this laptop
+        supported_effs = set(lt._effect_tiles.keys()) if lt._effect_tiles else set(EFFECT_METADATA.keys())
+        for eff_id, meta in EFFECT_METADATA.items():
+            if eff_id not in supported_effs:
+                continue
+            title = str(meta.get("title", eff_id.title()))
+            subtitle = str(meta.get("subtitle", "Lighting effect"))
+            entries.append(
+                SearchEntry(
+                    f"rgb.effect.{eff_id}",
+                    f"Lighting: {title}",
+                    f"{subtitle} — switch keyboard effect",
+                    "Lighting",
+                    ("effect", "keyboard", "rgb", "light", eff_id, title.lower(), subtitle.lower()),
+                    lambda eid=eff_id: (
+                        self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.rgb_card),
+                        lt._select_effect(eid),
+                    ),
+                )
+            )
+
+        # Add Quick Looks directly
+        for preset in BUILTIN_LIGHTING_PRESETS:
+            pname = str(preset["name"])
+            entries.append(
+                SearchEntry(
+                    f"rgb.look.{pname.lower()}",
+                    f"Quick Look: {pname}",
+                    "One-click keyboard color palette",
+                    "Lighting",
+                    ("quick look", "palette", "color", "theme", "preset", pname.lower()),
+                    lambda pr=preset: (
+                        self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=0, highlight=lt.preview_card),
+                        lt._apply_builtin_look(pr),
+                    ),
+                )
+            )
+
+        # Per-key & Lightbar tabs if hardware supports them
+        if lt.lighting_tabs.isTabVisible(lt._perkey_tab_idx):
+            entries.append(
+                SearchEntry("rgb.perkey", "Per-Key RGB Matrix", "Paint individual keys, WASD, Arrows, or Numpad", "Lighting",
+                            ("per key", "perkey", "wasd", "arrows", "paint", "matrix"),
+                            lambda: self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=lt._perkey_tab_idx, highlight=lt.perkey_card))
+            )
+        if lt.lighting_tabs.isTabVisible(lt._lightbar_tab_idx):
+            entries.append(
+                SearchEntry("rgb.lightbar", "Chassis Lightbar", "Customize rear lightbar and logo lighting", "Lighting",
+                            ("lightbar", "rear", "chassis", "logo", "strip", "split"),
+                            lambda: self._jump_to(2, tab_widget=lt.lighting_tabs, tab_idx=lt._lightbar_tab_idx, highlight=lt.lb_card))
+            )
+        return entries
+
+    def open_command_palette(self) -> None:
+        """Open the Ctrl+K fuzzy search palette and execute the chosen setting/action."""
+        dlg = CommandPaletteDialog(self._build_search_entries(), accent=self._effective_accent(), parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            chosen = dlg.selected_entry()
+            if chosen is not None:
+                try:
+                    chosen.action()
+                except Exception as exc:
+                    self._show_error(exc)
 
     def _style_tray_menu(self) -> None:
         if self.tray_menu is None:
@@ -7179,7 +8824,7 @@ class PredatorSenseWindow(QMainWindow):
             self.nav_buttons[index][0].setChecked(True)
         self._refresh_nav_icons()
         self._move_nav_indicator(index, animate=True)
-        fade_in_widget(self.pages.currentWidget(), duration_ms=220)
+        fade_in_widget(self.pages.currentWidget(), duration_ms=_MOTION_BASE, slide_px=8)
 
     def _effective_accent(self, series: Optional[str] = None) -> str:
         s = series or self._current_series or "predator"
@@ -7201,10 +8846,58 @@ class PredatorSenseWindow(QMainWindow):
         self.lbl_transport.setText(t_fm.elidedText(self._raw_transport_text, Qt.ElideRight, max_t))
         self.lbl_transport.setToolTip(self._raw_transport_text)
 
+    def _get_sidebar_width(self) -> int:
+        return self._sidebar_anim_w
+
+    def _set_sidebar_width(self, w: int) -> None:
+        cw = max(self._sidebar_collapsed_w, min(self._sidebar_expanded_w, int(w)))
+        self._sidebar_anim_w = cw
+        self.sidebar.setFixedWidth(cw)
+        span = max(1, self._sidebar_expanded_w - self._sidebar_collapsed_w)
+        t = (cw - self._sidebar_collapsed_w) / span
+        for btn, _ in self.nav_buttons:
+            if isinstance(btn, ChamferedTabButton):
+                btn.set_expand_progress(t)
+        show_text = t > 0.35
+        self._rail_brand_wrap.setVisible(show_text)
+        self._rail_status_txt_wrap.setVisible(show_text)
+
+    sidebarWidth = Property(int, _get_sidebar_width, _set_sidebar_width)  # type: ignore[arg-type]
+
+    def set_sidebar_expanded(self, expanded: bool, *, animate: bool = True, manual: bool = False) -> None:
+        """Expand or collapse the sidebar smoothly (optionally recording manual user override)."""
+        if manual:
+            self._sidebar_manual_override = expanded
+        self._sidebar_expanded = expanded
+        target_w = self._sidebar_expanded_w if expanded else self._sidebar_collapsed_w
+        self.btn_logo_toggle.setToolTip("Collapse sidebar" if expanded else "Expand sidebar")
+        self._sidebar_anim.stop()
+        if not animate or not _ANIMATIONS_ENABLED or not self.isVisible():
+            self._set_sidebar_width(target_w)
+            return
+        self._sidebar_anim.setStartValue(self.sidebar.width())
+        self._sidebar_anim.setEndValue(target_w)
+        self._sidebar_anim.start()
+
+    def toggle_sidebar(self) -> None:
+        self.set_sidebar_expanded(not self._sidebar_expanded, animate=True, manual=True)
+
+    def _sync_responsive_sidebar(self, *, animate: bool = True) -> None:
+        auto_exp = self.width() >= self._sidebar_auto_breakpoint
+        if auto_exp != self._last_auto_expanded:
+            # Crossing the responsive breakpoint resets any prior manual toggle
+            self._last_auto_expanded = auto_exp
+            self._sidebar_manual_override = None
+        desired = self._sidebar_manual_override if self._sidebar_manual_override is not None else auto_exp
+        if desired != self._sidebar_expanded:
+            self.set_sidebar_expanded(desired, animate=animate, manual=False)
+
     def resizeEvent(self, event: Any) -> None:  # noqa: N802
         super().resizeEvent(event)
         if hasattr(self, "lbl_sidebar_model"):
             self._update_elided_topbar_labels()
+        if hasattr(self, "sidebar"):
+            self._sync_responsive_sidebar(animate=self.isVisible())
         if hasattr(self, "_nav_indicator"):
             self._move_nav_indicator(self.pages.currentIndex(), animate=False)
 
@@ -7235,6 +8928,8 @@ class PredatorSenseWindow(QMainWindow):
         _CURRENT_SURFACE = dict(_surface_dict(surface_key))
         palette = SERIES_ACCENTS.get(series, SERIES_ACCENTS["predator"])
         self.lbl_series_badge.setText(palette["label"])
+        if hasattr(self, "_rail_brand_sub"):
+            self._rail_brand_sub.setText(palette["label"])
         qss = build_stylesheet(
             series,
             accent_override=prefs.get("accent_color"),
@@ -7260,6 +8955,19 @@ class PredatorSenseWindow(QMainWindow):
         self.settings_page.set_accent(accent)
         self.diag_page.set_accent(accent)
         self._style_tray_menu()
+        if hasattr(self, "btn_top_search"):
+            surf = _get_surface()
+            self.btn_top_search.setStyleSheet(
+                f"QPushButton#TopSearchPill {{ background-color: {surf['card']}; "
+                f"border: 1px solid {surf['border']}; border-radius: 18px; }}"
+                f"QPushButton#TopSearchPill:hover {{ background-color: {surf['tile']}; "
+                f"border-color: {surf['border_strong']}; }}"
+                f"QPushButton#TopSearchPill:focus {{ border: 1.5px solid {accent}; }}"
+            )
+            self._ts_kbd.setStyleSheet(
+                f"background-color: {surf['tile']}; color: {_TEXT_MUTED}; border: 1px solid {surf['border']}; "
+                "border-radius: 7px; padding: 0px 9px; font-size: 7.25pt; font-weight: 700;"
+            )
         self._refresh_nav_icons()
 
     def _show_error(self, exc: Exception) -> None:
@@ -7295,7 +9003,41 @@ class PredatorSenseWindow(QMainWindow):
             self._show_error(exc)
             self.refresh_status()
 
+    def _persist_smart_fan_cfg(self) -> None:
+        prefs = load_ui_prefs()
+        prefs["smart_fan"] = self._smart_fan_cfg
+        save_ui_prefs(prefs)
+
+    def _on_smart_fan_config(
+        self,
+        enabled: bool,
+        preset: str,
+        cpu_points: List[CurvePoint],
+        gpu_points: List[CurvePoint],
+    ) -> None:
+        self._smart_fan_cfg = {
+            "enabled": bool(enabled),
+            "preset": preset,
+            "cpu_points": [list(pt) for pt in normalize_curve(cpu_points)],
+            "gpu_points": [list(pt) for pt in normalize_curve(gpu_points)],
+        }
+        self._persist_smart_fan_cfg()
+        # Clear last sent targets so edited curve applies on the very next cycle
+        self._smart_fan._last_sent.clear()
+        if enabled:
+            self.refresh_status()
+
     def _on_fan_mode(self, mode: str, speeds: Optional[Dict[str, int]]) -> None:
+        if mode == "smart":
+            self._smart_fan_cfg["enabled"] = True
+            self._persist_smart_fan_cfg()
+            self._smart_fan.reset()
+            self.refresh_status()
+            return
+        if self._smart_fan_cfg.get("enabled"):
+            self._smart_fan_cfg["enabled"] = False
+            self._persist_smart_fan_cfg()
+            self._smart_fan.reset()
         try:
             self.adapter.set_fan_mode(mode, speeds=speeds)
             self.refresh_status()
@@ -7370,9 +9112,34 @@ class PredatorSenseWindow(QMainWindow):
         if hasattr(self, "_rail_status_dot"):
             self._rail_status_dot.setStyleSheet(f"font-size: 9pt; color: {t_dot_col};")
             self._rail_status_dot.setToolTip(f"{snap.product_name}  •  {snap.transport_label}")
+        if hasattr(self, "_rail_model_lbl"):
+            mfm = QFontMetrics(self._rail_model_lbl.font())
+            self._rail_model_lbl.setText(mfm.elidedText(snap.product_name, Qt.ElideRight, 134))
+            self._rail_conn_lbl.setText(mfm.elidedText(snap.transport_label, Qt.ElideRight, 134))
 
         self.overview_page.update_state(snap, accent)
         self.perf_page.update_state(snap, accent)
+        if self._smart_fan_cfg.get("enabled"):
+            smart_err: Optional[str] = None
+            decision: Optional[SmartFanDecision] = None
+            if snap.fans:
+                decision = self._smart_fan.compute(
+                    cpu_temp_c=snap.cpu_temp_c,
+                    gpu_temp_c=snap.gpu_temp_c,
+                    cpu_curve=normalize_curve(self._smart_fan_cfg["cpu_points"]),
+                    gpu_curve=normalize_curve(self._smart_fan_cfg["gpu_points"]),
+                    fan_keys=[f.key for f in snap.fans],
+                )
+                if decision.should_apply and decision.targets and snap.writable:
+                    try:
+                        self.adapter.set_fan_mode("custom", speeds=decision.targets)
+                    except Exception as exc:
+                        smart_err = str(exc)
+                elif not snap.writable:
+                    smart_err = "read-only permissions (daemon/sudo required)"
+            self.perf_page.set_smart_fan_state(True, decision, error=smart_err)
+        else:
+            self.perf_page.set_smart_fan_state(False)
         self.lighting_page.update_state(snap)
         self.settings_page.update_state(snap)
         self.diag_page.update_state(snap, accent)

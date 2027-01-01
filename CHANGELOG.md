@@ -2,6 +2,23 @@
 
 All notable changes to `predatorsense-linux` are documented in this file.
 
+## [1.1.1] - 2027-01-01
+
+### Added
+- **Intelligent Smart Fan Curve (`predatorsense/fan_curve.py`, `predatorsense/gui.py`)**: Added a `SMART` fan mode alongside `AUTO`, `MAX / TURBO`, and `CUSTOM` with an interactive `FanCurveWidget` editor (draggable nodes, double-click to add/remove, CPU/GPU curve toggles, `Silent` / `Balanced` / `Performance` / `Custom` presets, live smoothed-temp crosshair, `MAX 95°`/`88°` critical zone highlight, and persisted `ui_prefs.json` settings). Uses EMA smoothing, cold-read glitch rejection, asymmetric ramp caps (`+12%` up / `-6%` down), hysteresis (`3°C`) + hold-down (`6s`), deadband (`3%`), and `100%` critical thermal override. Discoverable via `Ctrl+K` (*Fans: Smart Auto Curve*).
+- **Cross-Checked CPU Temperature Sensors (`predatorsense/fan_curve.py`, `predatorsense/protocol.py`)**: Cross-checks Acer EC/WMI CPU temperatures against `coretemp` / `k10temp` / `zenpower` / `thermal_zone` (with chassis fallback if no die sensor is present), rejecting momentary EC cold-read glitches (e.g. `25°C` while chassis/coretemp is `62–92°C`) and surfacing `cpu_temp_source` on Overview, Performance & Fans, and Diagnostics.
+- **Keyboard Navigation Support (`predatorsense/gui.py`)**: Added global shortcuts (`Ctrl+1`..`Ctrl+5` / `Alt+1`..`Alt+5` page jumps, `Ctrl+Tab` / `Ctrl+Shift+Tab` cycling, `Ctrl+R` / `F5` refresh, `Ctrl+Q` quit), arrow/`Home`/`End`/`Enter` navigation across the left icon rail, and crisp visible keyboard `:focus` rings on interactive controls.
+- **`Ctrl+K` Fuzzy Search / Command Palette (`CommandPaletteDialog`)**: Typo-tolerant search palette (`Ctrl+K` / `Ctrl+P`, plus sleek centered top search bar pill) using Damerau-Levenshtein edit distance, `SequenceMatcher` similarity, subsequence matching, and keyword synonyms so misspelled queries (e.g. `"chagr limtr"`, `"brathng"`, `"gup mod"`, `"oled blck"`) jump directly to the right page/tab and highlight the target setting with a soft pulsing focus ring.
+- **Expandable Auto-Responsive Sidebar**: Clicking the PredatorSense logo smoothly toggles the sidebar between compact icon rail (`64px`) and labeled sidebar (`216px`, with nav labels, shortcut numbers, brand text, and live model/status footer); automatically expands at `>=1220px` and collapses below `1220px`.
+- **OLED Pure Black Theme**: Added `"oled"` (`OLED Pure Black`) surface style with true `#000000` canvas/rail, `#050606` elevated cards, crisp hairline borders, and `#D7FEFA` ice-mint accents.
+
+### Improved
+- **Resource Efficiency & Polling Performance (`gui.py`, `protocol.py`, `fan_curve.py`)**:
+  - Eliminated steady-state redundant `setStyleSheet()` calls (`280 → 0` per 10 ticks, including caching `lighting_tabs.setStyleSheet`), cached `load_svg_pixmap()` / `_assets_dir()`, and cached `load_ui_prefs()` by `(mtime_ns, size)` — speeding up pure GUI 5-page `update_state()` from `24.33 ms/tick` to `0.327 ms/tick` (**74× faster**).
+  - Cached resolved CPU die sensor sysfs paths in `probe_trusted_cpu_temp()` (`0.254 ms → 0.009 ms`, **28× faster**).
+  - Added live-`/sys` TTL caches in `PredatorSenseBackend` for DMI identity, sysfs paths, `discover_gpus()`, and slow static Acer EC/WMI settings (~`5.5 ms` each, invalidated immediately on writes), reducing `get_status()` from `60.87 ms` to `36.58 ms` (**−40%**).
+- **Flowy Synced Animations**: Unified all widget, hover, checked, toggle, gauge, tab, nav-rail, and page transitions onto shared motion tokens (`_MOTION_FAST=170ms`, `_MOTION_BASE=240ms`, `_MOTION_SLOW=360ms`, `OutQuart` / `InOutCubic`), adding gentle vertical settle transitions on page switches and Command Palette open animations (all respecting `Smooth UI Animations`).
+
 ## [1.1.0] - 2026-12-31
 
 ### Added

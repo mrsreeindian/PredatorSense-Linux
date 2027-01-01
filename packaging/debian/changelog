@@ -1,3 +1,11 @@
+predatorsense-linux (1.1.1-1) unstable; urgency=medium
+
+  * Release V1.1.1: Keyboard navigation shortcuts, Ctrl+K typo-tolerant
+    fuzzy search command palette with target highlight pulses, OLED Pure
+    Black theme, and unified flowy synced OutQuart animations.
+
+ -- mrsreeindian <mrsreeindian@gmail.com>  Fri, 01 Jan 2027 20:06:00 +0530
+
 predatorsense-linux (1.1.0-1) unstable; urgency=medium
 
   * Release V1.1.0: Redesigned Matte Ice PySide6 GUI with slim left icon

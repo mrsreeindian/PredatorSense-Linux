@@ -666,6 +666,82 @@ class HeadlessGuiAdaptiveTests(unittest.TestCase):
             win._force_quit = True
             win.close()
 
+    def test_oled_theme_fuzzy_search_and_keyboard_navigation(self) -> None:
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from predatorsense.gui import (
+            CommandPaletteDialog,
+            PredatorSenseWindow,
+            SURFACE_STYLES,
+            _EASE_FLOW,
+            fuzzy_search_entries,
+            load_ui_prefs,
+        )
+
+        # OLED Pure Black theme exists with true #000000 canvas
+        self.assertIn("oled", SURFACE_STYLES)
+        self.assertEqual(SURFACE_STYLES["oled"]["canvas"], "#000000")
+        self.assertEqual(SURFACE_STYLES["oled"]["rail"], "#000000")
+        self.assertIsNotNone(_EASE_FLOW)
+
+        prefs_file = self.root / "ui_prefs_v111.json"
+        with patch.dict(os.environ, {"PREDATORSENSE_UI_PREFS": str(prefs_file)}):
+            _create_dmi(self.sys, "Predator PHN16-71")
+            c = BackendClient(sysfs_root=str(self.sys), dev_root=str(self.dev), prefer_daemon=False)
+            win = PredatorSenseWindow(backend=c, sysfs_root=str(self.sys), auto_start=False)
+            win.refresh_status()
+
+            # OLED appears in surface style dropdown & persists
+            oled_idx = win.settings_page.cmb_surface_style.findData("oled")
+            self.assertGreaterEqual(oled_idx, 0)
+            win.settings_page.cmb_surface_style.setCurrentIndex(oled_idx)
+            self.assertEqual(load_ui_prefs()["surface_style"], "oled")
+
+            # Typo-tolerant fuzzy search resolves heavy spelling mistakes
+            entries = win._build_search_entries()
+            typo_cases = [
+                ("chagr limtr", "set.charge_limit"),
+                ("brathng", "rgb.effect.breathing"),
+                ("gup mod", "set.gpu_mode"),
+                ("oled blck", "theme.oled"),
+                ("trubo", "mode.turbo"),
+                ("srila", "diag.serial"),
+                ("hokey", "desk.hotkey"),
+                ("autstrt", "desk.autostart"),
+                ("shidting", "rgb.effect.shifting"),
+                ("twinkln", "rgb.effect.twinkling"),
+            ]
+            for query, expected_id in typo_cases:
+                matches = fuzzy_search_entries(query, entries, limit=3)
+                self.assertTrue(matches, f"No matches for typo query {query!r}")
+                top_ids = [m[0].entry_id for m in matches]
+                self.assertIn(expected_id, top_ids, f"Expected {expected_id} in {top_ids} for {query!r}")
+
+            # CommandPaletteDialog filters and selects cleanly via keyboard
+            dlg = CommandPaletteDialog(entries, accent=win._effective_accent(), parent=win)
+            dlg.txt_query.setText("chagr limtr")
+            self.assertGreater(dlg.list_results.count(), 0)
+            self.assertEqual(dlg._current_matches[0][0].entry_id, "set.charge_limit")
+            dlg.close()
+
+            # Arrow keys navigate left icon rail cleanly
+            first_btn = win.nav_buttons[0][0]
+            down_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_Down, Qt.NoModifier)
+            win.eventFilter(first_btn, down_ev)
+            self.assertEqual(win.pages.currentIndex(), 1)
+            up_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_Up, Qt.NoModifier)
+            win.eventFilter(win.nav_buttons[1][0], up_ev)
+            self.assertEqual(win.pages.currentIndex(), 0)
+            end_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_End, Qt.NoModifier)
+            win.eventFilter(first_btn, end_ev)
+            self.assertEqual(win.pages.currentIndex(), 4)
+            home_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_Home, Qt.NoModifier)
+            win.eventFilter(win.nav_buttons[4][0], home_ev)
+            self.assertEqual(win.pages.currentIndex(), 0)
+
+            win._force_quit = True
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

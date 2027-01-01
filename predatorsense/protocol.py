@@ -13,10 +13,12 @@ from __future__ import annotations
 import glob
 import json
 import os
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .fan_curve import probe_trusted_cpu_temp, reconcile_cpu_temp
 from .models import (
     MODEL_REGISTRY,
     THERMAL_SCHEMES,
@@ -308,6 +310,7 @@ class SystemStatus:
     platform_profile: Optional[str] = None
     dgpu_status: str = "unknown"
     gpu2_temp_c: Optional[int] = None
+    cpu_temp_source: Optional[str] = None
     fans: Optional[Dict[str, Dict[str, Any]]] = None
     kbd_brightness: Optional[int] = None
     battery: Optional[Dict[str, Any]] = None
@@ -332,6 +335,17 @@ class PredatorSenseBackend:
         self.sysfs_root = Path(sysfs_root)
         self.dev_root = Path(dev_root)
         self.hid_transport = hid_transport
+        # Live /sys TTL caches avoid repeated ~5.5ms Acer EC/WMI reads and sysfs globs.
+        # Disabled automatically for custom mock sysfs_root paths so unit tests see immediate edits.
+        self._use_live_cache: bool = self.sysfs_root == Path("/sys")
+        self._path_cache: Dict[str, Tuple[float, Optional[Path]]] = {}
+        self._dmi_cache: Optional[Dict[str, Optional[str]]] = None
+        self._gpus_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+        self._slow_settings_cache: Optional[Tuple[float, Dict[str, Any], Optional[int]]] = None
+        self._static_caps_cache: Optional[Tuple[float, List[str], List[str]]] = None
+
+    def _invalidate_settings_cache(self) -> None:
+        self._slow_settings_cache = None
 
     # ---- Discovery helpers ----
 
@@ -345,23 +359,40 @@ class PredatorSenseBackend:
 
     def find_wmi_dir(self) -> Optional[Path]:
         """Locate AcerGamingFunction WMI sysfs directory bound to predator_sense."""
+        if self._use_live_cache:
+            hit = self._path_cache.get("wmi_dir")
+            if hit is not None:
+                ts, cached = hit
+                if (time.monotonic() - ts) < 15.0 and (cached is None or cached.is_dir()):
+                    return cached
         p = self._find_wmi_by_guid(WMI_GUID, required_attr="power_mode")
         if p is not None:
+            if self._use_live_cache:
+                self._path_cache["wmi_dir"] = (time.monotonic(), p)
             return p
         # Fallback if a driver binds WMI_GUID with different attribute layout
         cand = self._find_wmi_by_guid(WMI_GUID)
-        if cand is not None and (cand / "driver").exists():
-            return cand
-        return None
+        res = cand if (cand is not None and (cand / "driver").exists()) else None
+        if self._use_live_cache:
+            self._path_cache["wmi_dir"] = (time.monotonic(), res)
+        return res
 
     def find_apge_action_dir(self) -> Optional[Path]:
+        if self._use_live_cache:
+            hit = self._path_cache.get("apge_act")
+            if hit is not None:
+                ts, cached = hit
+                if (time.monotonic() - ts) < 15.0 and (cached is None or cached.is_dir()):
+                    return cached
         wmi = self.find_wmi_dir()
         if wmi is not None and any((wmi / a).exists() for a in ("lcd_overdrive", "win_key_lock", "kbd_timeout_30s")):
-            return wmi
-        cand = self._find_wmi_by_guid(APGE_ACTION_GUID)
-        if cand is not None and (cand / "driver").exists():
-            return cand
-        return None
+            res: Optional[Path] = wmi
+        else:
+            cand = self._find_wmi_by_guid(APGE_ACTION_GUID)
+            res = cand if (cand is not None and (cand / "driver").exists()) else None
+        if self._use_live_cache:
+            self._path_cache["apge_act"] = (time.monotonic(), res)
+        return res
 
     def find_apge_event_dir(self) -> Optional[Path]:
         cand = self._find_wmi_by_guid(APGE_EVENT_GUID)
@@ -370,15 +401,26 @@ class PredatorSenseBackend:
         return None
 
     def find_hwmon_dir(self, name_filter: Optional[str] = "predator_sense") -> Optional[Path]:
+        ck = f"hwmon:{name_filter or '*'}"
+        if self._use_live_cache:
+            hit = self._path_cache.get(ck)
+            if hit is not None:
+                ts, cached = hit
+                if (time.monotonic() - ts) < 15.0 and (cached is None or cached.is_dir()):
+                    return cached
         pattern = str(self.sysfs_root / "class/hwmon/hwmon*")
+        res: Optional[Path] = None
         for match in sorted(glob.glob(pattern)):
             p = Path(match)
             name_file = p / "name"
             if name_file.exists():
                 hw_name = self._read_str(name_file)
                 if name_filter is None or hw_name == name_filter:
-                    return p
-        return None
+                    res = p
+                    break
+        if self._use_live_cache:
+            self._path_cache[ck] = (time.monotonic(), res)
+        return res
 
     def find_platform_profile_dir(self) -> Optional[Path]:
         fallback: Optional[Path] = None
@@ -492,6 +534,10 @@ class PredatorSenseBackend:
 
     def discover_gpus(self, profile: Optional[ModelProfile] = None) -> List[Dict[str, Any]]:
         """Inspect /sys/class/drm/card* for iGPU/dGPU PCI IDs & RTD3 power/runtime_status."""
+        if self._use_live_cache and profile is None and self._gpus_cache is not None:
+            ts, cached_gpus = self._gpus_cache
+            if (time.monotonic() - ts) < 5.0:
+                return list(cached_gpus)
         gpus: List[Dict[str, Any]] = []
         seen_slots: set[str] = set()
         for card_path_str in sorted(glob.glob(str(self.sysfs_root / "class/drm/card*"))):
@@ -547,6 +593,8 @@ class PredatorSenseBackend:
                     "oc_offsets_mhz": oc_offsets,
                 }
             )
+        if self._use_live_cache and profile is None:
+            self._gpus_cache = (time.monotonic(), list(gpus))
         return gpus
 
     def _dgpu_runtime_status(self, gpus: Optional[List[Dict[str, Any]]] = None) -> str:
@@ -1105,7 +1153,12 @@ class PredatorSenseBackend:
                 pass
 
     def get_status(self) -> SystemStatus:
-        dmi = self.read_dmi_identity()
+        if self._use_live_cache and self._dmi_cache is not None:
+            dmi = self._dmi_cache
+        else:
+            dmi = self.read_dmi_identity()
+            if self._use_live_cache:
+                self._dmi_cache = dmi
         product_name = dmi.get("product_name")
         profile = resolve_model_profile(product_name)
         series = profile.series if profile else detect_series_from_name(product_name)
@@ -1115,7 +1168,7 @@ class PredatorSenseBackend:
         hwmon_dir = self.find_hwmon_dir("predator_sense")
         pp_dir = self.find_platform_profile_dir()
         led_dir = self.find_kbd_led_dir()
-        gpus = self.discover_gpus(profile=profile)
+        gpus = self.discover_gpus(profile=None if self._use_live_cache else profile)
         dgpu_status = self._dgpu_runtime_status(gpus)
         battery = self.read_battery_status()
 
@@ -1131,7 +1184,10 @@ class PredatorSenseBackend:
         if wmi_dir is None:
             # No predator_sense WMI bound: still read real platform_profile, hwmon, battery, dGPU, USB HID status (never fake!)
             fallback_hwmon = hwmon_dir or self.find_hwmon_dir(None)
-            cpu_t = self._read_int(fallback_hwmon / "temp1_input") if fallback_hwmon else None
+            wmi_cpu_raw = self._read_int(fallback_hwmon / "temp1_input") if fallback_hwmon else None
+            wmi_cpu_c = wmi_cpu_raw // 1000 if wmi_cpu_raw is not None else None
+            trusted_c, trusted_src = probe_trusted_cpu_temp(self.sysfs_root)
+            final_cpu_c, cpu_src = reconcile_cpu_temp(wmi_cpu_c, trusted_c, trusted_src, None)
             _, avail_modes, _, _ = self._probe_power_modes(None, pp_dir, profile, series)
             fallback_settings: Dict[str, Any] = {}
             if battery.get("charge_control_end_threshold") is not None:
@@ -1143,7 +1199,8 @@ class PredatorSenseBackend:
                 hwmon_path=str(hwmon_dir) if hwmon_dir else None,
                 power_mode=None,
                 available_power_modes=avail_modes,
-                cpu_temp_c=cpu_t // 1000 if cpu_t is not None else None,
+                cpu_temp_c=final_cpu_c,
+                cpu_temp_source=cpu_src,
                 gpu_temp_c=None,
                 sys_temp_c=None,
                 cpu_fan_rpm=self._read_int(hwmon_dir / "fan1_input") if hwmon_dir else None,
@@ -1166,11 +1223,14 @@ class PredatorSenseBackend:
                 snid=dmi.get("snid"),
             )
 
-        _, avail, _, _ = self._probe_power_modes(wmi_dir, pp_dir, profile, series)
         cpu_t = self._read_int(hwmon_dir / "temp1_input") if hwmon_dir else None
         gpu_t_raw = self._read_int(hwmon_dir / "temp2_input") if hwmon_dir else None
         sys_t = self._read_int(hwmon_dir / "temp3_input") if hwmon_dir else None
         gpu2_t_raw = self._read_int(hwmon_dir / "temp4_input") if hwmon_dir else None
+        wmi_cpu_c = cpu_t // 1000 if cpu_t is not None else None
+        sys_temp_c = sys_t // 1000 if sys_t is not None else None
+        trusted_cpu_c, trusted_cpu_src = probe_trusted_cpu_temp(self.sysfs_root)
+        final_cpu_c, cpu_temp_src = reconcile_cpu_temp(wmi_cpu_c, trusted_cpu_c, trusted_cpu_src, sys_temp_c)
 
         # RTD3 suspended NVIDIA dGPU reports 0 in EC; surface None + dgpu_status="suspended"
         gpu_temp_c: Optional[int]
@@ -1183,8 +1243,15 @@ class PredatorSenseBackend:
             None if (gpu2_t_raw is None or (dgpu_status == "suspended" and gpu2_t_raw == 0)) else gpu2_t_raw // 1000
         )
 
-        # Read all supported fans
-        supported_fans, _ = self._probe_fans(wmi_dir, hwmon_dir, profile)
+        # Read all supported fans (and cache static mode/fan topology for live /sys)
+        now_mono = time.monotonic()
+        if self._use_live_cache and self._static_caps_cache is not None and (now_mono - self._static_caps_cache[0]) < 15.0:
+            _, avail, supported_fans = self._static_caps_cache
+        else:
+            _, avail, _, _ = self._probe_power_modes(wmi_dir, pp_dir, profile, series)
+            supported_fans, _ = self._probe_fans(wmi_dir, hwmon_dir, profile)
+            if self._use_live_cache:
+                self._static_caps_cache = (now_mono, list(avail), list(supported_fans))
         hwmon_slot = {"cpu": 1, "gpu1": 2, "sys1": 3, "sys2": 4, "gpu2": 5}
         fans_dict: Dict[str, Dict[str, Any]] = {}
         for fname in supported_fans:
@@ -1192,23 +1259,31 @@ class PredatorSenseBackend:
 
         cpu_fan = fans_dict.get("cpu") or self._read_fan_channel(wmi_dir, hwmon_dir, "cpu", 1)
         gpu1_fan = fans_dict.get("gpu1") or self._read_fan_channel(wmi_dir, hwmon_dir, "gpu1", 2)
-        t_led = self._read_int(wmi_dir / "turbo_led")
 
-        settings_state: Dict[str, Any] = {}
-        for key, attrs in _SETTING_ATTR_MAP.items():
-            if key == "turbo_led":
-                continue
-            p = self._resolve_attr((wmi_dir, apge_act), attrs)
-            if p is not None:
-                val = self._read_int(p)
-                settings_state[key] = (
-                    val
-                    if key in ("gpu_mode", "battery_charge_limit", "boot_sound_logo")
-                    else (bool(val) if val is not None else None)
-                )
-        if "battery_charge_limit" not in settings_state and battery.get("charge_control_end_threshold") is not None:
-            settings_state["battery_charge_limit"] = battery["charge_control_end_threshold"]
-        self._read_usb_hid_settings(settings_state)
+        # Slow static EC/WMI settings (~5.5ms each on Acer EC) are cached for 15s on live /sys
+        # and invalidated immediately on set_turbo_led()/set_setting().
+        if self._use_live_cache and self._slow_settings_cache is not None and (now_mono - self._slow_settings_cache[0]) < 15.0:
+            _, cached_settings, t_led = self._slow_settings_cache
+            settings_state = dict(cached_settings)
+        else:
+            t_led = self._read_int(wmi_dir / "turbo_led")
+            settings_state = {}
+            for key, attrs in _SETTING_ATTR_MAP.items():
+                if key == "turbo_led":
+                    continue
+                p = self._resolve_attr((wmi_dir, apge_act), attrs)
+                if p is not None:
+                    val = self._read_int(p)
+                    settings_state[key] = (
+                        val
+                        if key in ("gpu_mode", "battery_charge_limit", "boot_sound_logo")
+                        else (bool(val) if val is not None else None)
+                    )
+            if "battery_charge_limit" not in settings_state and battery.get("charge_control_end_threshold") is not None:
+                settings_state["battery_charge_limit"] = battery["charge_control_end_threshold"]
+            self._read_usb_hid_settings(settings_state)
+            if self._use_live_cache:
+                self._slow_settings_cache = (now_mono, dict(settings_state), t_led)
 
         return SystemStatus(
             driver_loaded=True,
@@ -1216,9 +1291,10 @@ class PredatorSenseBackend:
             hwmon_path=str(hwmon_dir) if hwmon_dir else None,
             power_mode=self._read_str(wmi_dir / "power_mode"),
             available_power_modes=avail,
-            cpu_temp_c=cpu_t // 1000 if cpu_t is not None else None,
+            cpu_temp_c=final_cpu_c,
+            cpu_temp_source=cpu_temp_src,
             gpu_temp_c=gpu_temp_c,
-            sys_temp_c=sys_t // 1000 if sys_t is not None else None,
+            sys_temp_c=sys_temp_c,
             cpu_fan_rpm=cpu_fan["rpm"],
             gpu_fan_rpm=gpu1_fan["rpm"],
             cpu_fan_mode=cpu_fan["mode"],
@@ -1352,6 +1428,7 @@ class PredatorSenseBackend:
 
     def set_turbo_led(self, enabled: bool) -> None:
         self._write_wmi("turbo_led", "1" if enabled else "0")
+        self._invalidate_settings_cache()
 
     def set_kbd_brightness(self, brightness: int) -> None:
         if not (0 <= brightness <= 100):
@@ -1573,6 +1650,7 @@ class PredatorSenseBackend:
         raise NotImplementedError("No EC\\ACPI2 or USB HID lightbar device detected on this machine")
 
     def set_setting(self, name: str, value: Any) -> None:
+        self._invalidate_settings_cache()
         raw_key = name.strip().lower()
         key = _SETTING_ALIASES.get(raw_key, raw_key)
         if key not in _SETTING_ATTR_MAP:

@@ -2707,4 +2707,4 @@ module_exit(ps_exit);
 MODULE_AUTHOR("PredatorSense Linux Port");
 MODULE_DESCRIPTION("Acer PredatorSense 5.x WMI Driver (Predator, Triton, Nitro)");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("1.1.0");
+MODULE_VERSION("1.1.1");
